@@ -44,7 +44,9 @@ func Choose(r kernel.Record, to Receiver, sender Capabilities) Choice {
 	switch r.Kind {
 	case kernel.Create: // 2
 		return Choice{Form: newPost(to.Caps.Create, signed, false)}
-	case kernel.Boost, kernel.ServerBoost: // 3
+	case kernel.ServerBoost: // 3: no one follows the server actor, so its Announce as it arrived is dropped
+		return Choice{Form: newPost(Drops, false, r.Relayed)}
+	case kernel.Boost: // 3
 		return Choice{Form: newPost(to.Caps.Boost, signed, r.Relayed)}
 	case kernel.Update: // 4
 		switch {

@@ -65,6 +65,8 @@ func TestChoose(t *testing.T) {
 		{"boost of a relayed post", relayedBoost, mastodon, mastodon, delivery.Choice{}},
 		{"boost to my", rec(kernel.Boost, unsigned), my, mastodon, delivery.Choice{Form: delivery.AsOriginal}},
 		{"server's boost to Mastodon", rec(kernel.ServerBoost, unsigned), mastodon, akkoma, delivery.Choice{Form: delivery.AnnouncePost}},
+		{"server's boost to my", rec(kernel.ServerBoost, unsigned), my, akkoma, delivery.Choice{Form: delivery.AnnouncePost}},
+		{"signed server's boost to an unknown", rec(kernel.ServerBoost, ld), unknown, akkoma, delivery.Choice{Form: delivery.AnnouncePost}},
 		// 4: edits.
 		{"signed edit to Mastodon", rec(kernel.Update, ld), mastodon, mastodon, delivery.Choice{Form: delivery.AsOriginal}},
 		{"unsigned edit to Mastodon", edit, mastodon, mastodon, delivery.Choice{Form: delivery.AnnounceCreate}},
