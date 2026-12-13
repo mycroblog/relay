@@ -14,11 +14,15 @@ import (
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite"
 	limitsadapter "github.com/mycroblog/relay/internal/adapter/limits"
 	outboundadapter "github.com/mycroblog/relay/internal/adapter/outbound"
+	wakeadapter "github.com/mycroblog/relay/internal/adapter/wake"
+	"github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/app/intake"
 	"github.com/mycroblog/relay/internal/app/outbound"
 	"github.com/mycroblog/relay/internal/app/participation"
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	appsig "github.com/mycroblog/relay/internal/app/signature"
+	"github.com/mycroblog/relay/internal/app/wake"
+	deliverydomain "github.com/mycroblog/relay/internal/domain/delivery"
 	"github.com/mycroblog/relay/internal/domain/kernel"
 	domain "github.com/mycroblog/relay/internal/domain/participation"
 	"github.com/mycroblog/relay/internal/domain/signature"
@@ -36,16 +40,17 @@ type stores struct {
 	participation participation.Store
 	intake        intake.Store
 	log           recordlog.Log
+	delivery      delivery.Store
 }
 
 func storesOf(db Database) (stores, error) {
 	switch d := db.(type) {
 	case pg:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery()}, nil
 	case *sqlite.DB:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery()}, nil
 	}
 	return stores{}, fmt.Errorf("process: a database of type %T", db)
 }
@@ -57,7 +62,11 @@ type modules struct {
 	responder *participation.Responder
 	software  *participation.SoftwareReader
 	sweeper   intake.Sweeper
-	wake      chan struct{}
+	bell      wake.Bell
+	directory *delivery.Directory
+	worker    *delivery.Worker
+	reserver  *delivery.Reserver
+	patrol    *delivery.Patrol
 }
 
 func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.RelayKeys) (*modules, error) {
@@ -76,19 +85,16 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 	// The key per host changes while the relay changes keys (ADR-0005 §5); until then, the current one.
 	sender := &outbound.Sender{Client: client, Key: func(string) signature.Signer { return currentKeys().Current() }, Schemes: s.schemes, Now: now}
 
-	wake := make(chan struct{}, 1)
+	// Wake-ups within the process: the relay runs as one process until phase 8 brings the others (ADR-0002 §7).
+	bell := &wakeadapter.Memory{}
 	relay := domain.Relay{
 		Actor: "https://" + cfg.Host + "/actor",
 		NewID: func() string { return "https://" + cfg.Host + "/activities/" + rand.Text() },
 	}
 	svc := &participation.Service{
 		Store: s.participation, Fetch: fetcher, Relay: relay,
-		Wake: func() {
-			select {
-			case wake <- struct{}{}:
-			default:
-			}
-		},
+		Wake:    func() { bell.Wake(wake.Responses) },
+		Changed: func() { bell.Tell(wake.Participation) },
 	}
 	verify := &appsig.Keys{Store: s.keys, Fetch: fetcher, Now: now}
 	metrics, err := intake.NewMetrics()
@@ -104,16 +110,56 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		Authors: func(ctx context.Context, body []byte, host string) kernel.Signatures {
 			return verify.VerifyAuthor(ctx, body, handler.Permit(host)).Signatures()
 		},
-		// The delivery (phase 5) is woken by the log's notices; until then, nothing waits for them.
+		Wake: func() { bell.Wake(wake.Records) },
+	}
+	directory := &delivery.Directory{Load: targets(s.participation)}
+	deliveryMetrics, err := delivery.NewMetrics()
+	if err != nil {
+		return nil, err
+	}
+	worker := &delivery.Worker{
+		Store: s.delivery, Log: s.log, Targets: directory.Targets, Post: sender, Slots: &limitsadapter.MemorySlots{},
+		Relay: deliverydomain.Relay{Actor: relay.Actor, Followers: "https://" + cfg.Host + "/followers", Host: cfg.Host},
+		Pause: func(ctx context.Context, host string) error {
+			_, err := svc.PauseAutomatically(ctx, host)
+			return err
+		},
+		Retention: handler.Intake.Retention, Logger: log, Metrics: deliveryMetrics, Now: now,
 	}
 	return &modules{
-		client:    client,
-		activity:  handler,
-		sweeper:   intake.Sweeper{Store: s.intake, Logger: log},
-		responder: &participation.Responder{Store: s.participation, Post: sender, Now: now, Log: log},
+		client:   client,
+		activity: handler,
+		sweeper:  intake.Sweeper{Store: s.intake, Logger: log},
+		responder: &participation.Responder{Store: s.participation, Post: sender, Now: now, Log: log,
+			Changed: func() { bell.Tell(wake.Participation) }},
 		software:  &participation.SoftwareReader{Store: s.participation, Client: client, Log: log},
-		wake:      wake,
+		bell:      bell,
+		directory: directory,
+		worker:    worker,
+		reserver:  &delivery.Reserver{Worker: worker},
+		patrol: &delivery.Patrol{Store: s.delivery, Log: s.log, Targets: directory.Targets,
+			Retention: handler.Intake.Retention, Logger: log},
 	}, nil
+}
+
+// targets reads the participants as the delivery sees them: what each takes from the software it runs (ADR-0007
+// §4), and when the delivery to it started.
+func targets(store participation.Store) func(context.Context) (delivery.Targets, error) {
+	return func(ctx context.Context) (delivery.Targets, error) {
+		recs, err := store.Participants(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		ts := make(delivery.Targets, len(recs))
+		for _, r := range recs {
+			t := delivery.Target{Host: r.Host, Inbox: r.Inbox, Caps: deliverydomain.CapabilitiesOf(r.Software.Name, r.Software.Version)}
+			if r.Approval == domain.Accepted {
+				t.Since, t.Sending = r.DeliveringSince, r.Delivery == domain.Delivering
+			}
+			ts[r.Host] = t
+		}
+		return ts, nil
+	}
 }
 
 // routes registers the entrances of the roles the process takes.

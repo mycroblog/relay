@@ -35,6 +35,16 @@ CREATE TABLE delivery_detached (
   PRIMARY KEY (host, partition)
 ) STRICT, WITHOUT ROWID;
 
+-- Where each member of a group has joined it: by partition, with the start of its delivery that the join was for. A
+-- lease that meets a member without one finds where it starts, so that a cache of the participants that is late
+-- loses nothing (ADR-0001 §6, behavior.md §6).
+CREATE TABLE delivery_joined (
+  host TEXT NOT NULL,
+  partition INTEGER NOT NULL,
+  since TEXT NOT NULL,
+  PRIMARY KEY (host, partition)
+) STRICT, WITHOUT ROWID;
+
 -- The records after a detached participant's position that it has already (ADR-0004 §5).
 CREATE TABLE delivery_exceptions (
   host TEXT NOT NULL,

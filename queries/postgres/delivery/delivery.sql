@@ -50,6 +50,16 @@ SELECT host, partition, position FROM delivery_detached WHERE partition BETWEEN 
 -- name: AllDetached :many
 SELECT host, partition, position FROM delivery_detached;
 
+-- name: JoinedIn :many
+SELECT host, partition, since FROM delivery_joined WHERE partition BETWEEN @first AND @last;
+
+-- name: SetJoined :exec
+INSERT INTO delivery_joined (host, partition, since) VALUES (@host, @partition, @since)
+ON CONFLICT (host, partition) DO UPDATE SET since = excluded.since;
+
+-- name: ForgetJoined :exec
+DELETE FROM delivery_joined WHERE host = @host;
+
 -- name: ExceptionsIn :many
 SELECT host, partition, position FROM delivery_exceptions WHERE partition BETWEEN @first AND @last;
 
@@ -141,7 +151,7 @@ WHERE host = @host AND partition = @partition AND position = @position AND token
 
 -- name: KnownHosts :many
 -- The participants that the delivery keeps something of.
-SELECT host FROM delivery_detached UNION SELECT host FROM delivery_receivers
+SELECT host FROM delivery_detached UNION SELECT host FROM delivery_joined UNION SELECT host FROM delivery_receivers
 UNION SELECT host FROM delivery_reservations UNION SELECT host FROM delivery_given_up;
 
 -- name: CountGivenUp :exec

@@ -277,7 +277,7 @@ func order(t *testing.T, b *bench) {
 			}
 		}
 	}
-	if len(ov.Detached) != 0 || len(ov.Known) != 0 {
+	if len(ov.Detached) != 0 || len(ov.Health) != 0 {
 		t.Fatalf("%+v", ov)
 	}
 	// Nothing more to do.
@@ -522,22 +522,32 @@ func retention(t *testing.T, b *bench) {
 	if err := b.patrol.Once(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Known) != 0 {
+	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Known) != 1 || ov.Known[0] != "a.example" {
 		t.Fatalf("%+v", ov.Known)
 	}
 }
 
-// since: what was taken before a participant joined is not sent to it.
+// since: what was taken before a participant joined is not sent to it; what was taken after is, even when the
+// delivery learns of it late, after the group went past.
 func since(t *testing.T, b *bench) {
 	b.join("a.example", misskey)
 	old := b.post(t, kernel.Create, "s.example", "u0", 1)
 	time.Sleep(10 * time.Millisecond)
-	b.mu.Lock()
-	b.targets["n.example"] = app.Target{Host: "n.example", Inbox: "https://n.example/inbox", Caps: misskey, Since: time.Now(), Sending: true}
-	b.mu.Unlock()
+	joined := time.Now()
 	time.Sleep(10 * time.Millisecond)
 	fresh := b.post(t, kernel.Create, "s.example", "u0", 2)
 	b.run(t)
-	inOrder(t, b.received("a.example"), []string{old, fresh})
-	inOrder(t, b.received("n.example"), []string{fresh})
+	b.mu.Lock()
+	b.targets["n.example"] = app.Target{Host: "n.example", Inbox: "https://n.example/inbox", Caps: misskey, Since: joined, Sending: true}
+	b.mu.Unlock()
+	later := b.post(t, kernel.Create, "s.example", "u0", 3)
+	b.run(t)
+	inOrder(t, b.received("a.example"), []string{old, fresh, later})
+	inOrder(t, b.received("n.example"), []string{fresh, later})
+	// Joining again starts again.
+	b.set("n.example", func(t *app.Target) { t.Since = time.Now() })
+	time.Sleep(10 * time.Millisecond)
+	last := b.post(t, kernel.Create, "s.example", "u0", 4)
+	b.run(t)
+	inOrder(t, b.received("n.example"), []string{fresh, later, last})
 }

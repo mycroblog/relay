@@ -50,6 +50,9 @@ type State struct {
 	Health map[string]Health
 	// Refusals are the new posts refused in a row, by host, of the participants that refused the last ones.
 	Refusals map[string]int
+	// Joined are where the members joined their groups in the lease's partitions: by host and partition, the start
+	// of the delivery that the join was for.
+	Joined map[string]map[int]time.Time
 }
 
 // Detached is a participant out of its group (ADR-0004 §4), in the lease's partitions.
@@ -119,6 +122,9 @@ type Tally struct {
 
 // Progress is what a part of a lease's delivery did. Commit keeps it in one transaction.
 type Progress struct {
+	// Joined are members that joined in partitions, by host: what was kept of an earlier membership there goes
+	// first, before the rest of the progress.
+	Joined map[string]Join
 	// Positions are the group's new positions.
 	Positions map[int]int64
 	// Detached are the new positions of participants out of the group, by host and partition: a new row puts a
@@ -133,9 +139,15 @@ type Progress struct {
 	Unwell       map[string]Unwell
 }
 
-// Empty reports whether there is nothing to keep but the positions.
+// Join is a member that joined its group in some partitions, for the delivery that started then.
+type Join struct {
+	Since      time.Time
+	Partitions []int
+}
+
+// Empty reports whether there is nothing to keep.
 func (p *Progress) Empty() bool {
-	return len(p.Positions) == 0 && len(p.Detached) == 0 && len(p.Exceptions) == 0 && len(p.Rejoined) == 0 &&
+	return len(p.Joined) == 0 && len(p.Positions) == 0 && len(p.Detached) == 0 && len(p.Exceptions) == 0 && len(p.Rejoined) == 0 &&
 		len(p.Reservations) == 0 && len(p.GivenUp) == 0 && len(p.Tallies) == 0 && len(p.Unwell) == 0
 }
 

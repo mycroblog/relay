@@ -83,6 +83,9 @@ func (w *Worker) Round(ctx context.Context, stop <-chan struct{}, l Lease) (move
 	}
 	start := w.now()
 	r.cutoff = start.Add(-retention)
+	if err := r.join(ctx); err != nil {
+		return false, err
+	}
 	for w.now().Sub(start) < RoundTime {
 		select {
 		case <-stop:
@@ -104,6 +107,43 @@ func (w *Worker) Round(ctx context.Context, stop <-chan struct{}, l Lease) (move
 	}
 	return moved, nil
 }
+
+// join puts the members that are new to the lease's partitions in the group, from where their delivery started:
+// a member whose start the group has passed is out of it from there, and catches up (behavior.md §6). The
+// participants that the round sees may be late by a while; nothing that was taken after a member's start is lost
+// for that.
+func (r *round) join(ctx context.Context) error {
+	var progress Progress
+	for _, m := range r.targets.Members(r.lease.Group) {
+		var parts []int
+		for _, p := range r.lease.Partitions() {
+			if since, ok := r.state.Joined[m.Host][p]; ok && sameTime(since, m.Since) {
+				continue
+			}
+			parts = append(parts, p)
+			start, err := r.w.Log.Before(ctx, p, m.Since)
+			if err != nil {
+				return err
+			}
+			if start < r.state.Positions[p] {
+				detach(&progress, m.Host, p, start)
+			}
+		}
+		if len(parts) > 0 {
+			if progress.Joined == nil {
+				progress.Joined = map[string]Join{}
+			}
+			progress.Joined[m.Host] = Join{Since: m.Since, Partitions: parts}
+		}
+	}
+	if progress.Empty() {
+		return nil
+	}
+	return r.commit(ctx, progress)
+}
+
+// sameTime reports whether two times are the same as a database keeps them: to the millisecond.
+func sameTime(a, b time.Time) bool { return a.Sub(b).Abs() < time.Millisecond }
 
 // perPartition is how many records of one partition a batch reads.
 func (r *round) perPartition() int { return max(BatchSize/len(r.lease.Partitions()), 16) }
@@ -379,6 +419,29 @@ func (s *State) apply(p Progress, now time.Time) {
 	}
 	if s.Detached == nil {
 		s.Detached = map[string]Detached{}
+	}
+	if s.Joined == nil {
+		s.Joined = map[string]map[int]time.Time{}
+	}
+	for host, j := range p.Joined {
+		if s.Joined[host] == nil {
+			s.Joined[host] = map[int]time.Time{}
+		}
+		d, out := s.Detached[host]
+		for _, part := range j.Partitions {
+			s.Joined[host][part] = j.Since
+			if out {
+				delete(d.Positions, part)
+				for ref := range d.Exceptions {
+					if ref.Partition == part {
+						delete(d.Exceptions, ref)
+					}
+				}
+			}
+		}
+		if out && len(d.Positions) == 0 {
+			delete(s.Detached, host)
+		}
 	}
 	for host, parts := range p.Detached {
 		d, ok := s.Detached[host]

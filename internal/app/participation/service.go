@@ -30,6 +30,8 @@ type Service struct {
 	Relay participation.Relay
 	// Wake tells the responder that a response was reserved. It may be lost: the responder looks on its own too.
 	Wake func()
+	// Changed tells that a participant changed, so that what is kept of them is read again. It may be lost.
+	Changed func()
 }
 
 // ErrBlocked means that the server's domain is blocked.
@@ -215,6 +217,9 @@ func (s *Service) update(ctx context.Context, host string, c Change) (participat
 	})
 	if err == nil && reserved && s.Wake != nil {
 		s.Wake()
+	}
+	if err == nil && s.Changed != nil {
+		s.Changed()
 	}
 	return p, err
 }

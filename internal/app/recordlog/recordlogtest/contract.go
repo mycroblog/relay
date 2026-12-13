@@ -143,6 +143,24 @@ func trim(t *testing.T, l recordlog.Log) {
 	if e, err := l.Expired(ctx, 9, 0); err != nil || e != 0 {
 		t.Fatal(e, err)
 	}
+	// Before a time: what was taken before it.
+	all, err := l.Read(ctx, p, 0, 10)
+	if err != nil || len(all) != 3 {
+		t.Fatal(all, err)
+	}
+	for _, c := range []struct {
+		at   time.Time
+		want int64
+	}{
+		{all[0].Received.Add(-time.Hour), 3}, {all[2].Received, all[2].Position - 1}, {time.Now().Add(time.Hour), 6},
+	} {
+		if b, err := l.Before(ctx, p, c.at); err != nil || b != c.want {
+			t.Fatalf("before %v: %d %v, want %d", c.at, b, err, c.want)
+		}
+	}
+	if b, err := l.Before(ctx, 9, time.Now()); err != nil || b != 0 {
+		t.Fatal(b, err)
+	}
 	// Only up to the first that is not expired.
 	time.Sleep(20 * time.Millisecond)
 	if _, err := l.Append(ctx, []kernel.Record{record(p, 201)}); err != nil {

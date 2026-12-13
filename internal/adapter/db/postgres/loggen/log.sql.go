@@ -35,6 +35,27 @@ func (q *Queries) AdvancePartition(ctx context.Context, arg AdvancePartitionPara
 	return last_position, err
 }
 
+const before = `-- name: Before :one
+SELECT coalesce(
+  (SELECT r.position - 1 FROM log_records r WHERE r.partition = $1 AND r.received_at >= $2
+   ORDER BY r.position LIMIT 1),
+  (SELECT p.last_position FROM log_partitions p WHERE p.partition = $1),
+  0)::bigint
+`
+
+type BeforeParams struct {
+	Partition int32
+	At        time.Time
+}
+
+// The last position of the partition before the first record taken at or after the time.
+func (q *Queries) Before(ctx context.Context, arg BeforeParams) (int64, error) {
+	row := q.db.QueryRow(ctx, before, arg.Partition, arg.At)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const expired = `-- name: Expired :one
 SELECT coalesce(
   (SELECT r.position - 1 FROM log_records r

@@ -104,6 +104,21 @@ func (s DeliveryStore) Load(ctx context.Context, l app.Lease) (app.State, error)
 	for _, d := range det {
 		detached(st.Detached, d.Host).Positions[int(d.Partition)] = d.Position
 	}
+	joined, err := q.JoinedIn(ctx, deliverygen.JoinedInParams{First: first, Last: last})
+	if err != nil {
+		return st, err
+	}
+	st.Joined = map[string]map[int]time.Time{}
+	for _, j := range joined {
+		since, err := parseTime(j.Since)
+		if err != nil {
+			return st, err
+		}
+		if st.Joined[j.Host] == nil {
+			st.Joined[j.Host] = map[int]time.Time{}
+		}
+		st.Joined[j.Host][int(j.Partition)] = since
+	}
 	exc, err := q.ExceptionsIn(ctx, deliverygen.ExceptionsInParams{First: first, Last: last})
 	if err != nil {
 		return st, err
@@ -162,6 +177,19 @@ func (s DeliveryStore) Commit(ctx context.Context, l app.Lease, p app.Progress, 
 			return app.ErrLost
 		}
 		l.Until = before.Add(secondsOf(rem[0]))
+		for host, j := range p.Joined {
+			for _, part := range j.Partitions {
+				if err := q.SetJoined(ctx, deliverygen.SetJoinedParams{Host: host, Partition: int64(part), Since: formatTime(j.Since)}); err != nil {
+					return err
+				}
+				if err := q.DropDetached(ctx, deliverygen.DropDetachedParams{Host: host, Partition: int64(part)}); err != nil {
+					return err
+				}
+				if err := q.DropExceptions(ctx, deliverygen.DropExceptionsParams{Host: host, Partition: int64(part), Position: math.MaxInt64}); err != nil {
+					return err
+				}
+			}
+		}
 		for part, at := range p.Positions {
 			if err := q.SetPosition(ctx, deliverygen.SetPositionParams{Grp: int64(l.Group), Partition: int64(part), Position: at}); err != nil {
 				return err
@@ -412,7 +440,7 @@ func (s DeliveryStore) Floors(ctx context.Context, groups int) (map[int]int64, e
 // Forget implements app.Store.
 func (s DeliveryStore) Forget(ctx context.Context, host string) error {
 	return s.inTx(ctx, func(q *deliverygen.Queries) error {
-		return errors.Join(q.ForgetDetached(ctx, host), q.ForgetExceptions(ctx, host), q.ForgetReceiver(ctx, host),
+		return errors.Join(q.ForgetDetached(ctx, host), q.ForgetJoined(ctx, host), q.ForgetExceptions(ctx, host), q.ForgetReceiver(ctx, host),
 			q.ForgetReservations(ctx, host), q.ForgetGivenUp(ctx, host), q.ForgetRecentGivenUp(ctx, host))
 	})
 }

@@ -116,6 +116,11 @@ func (l Log) Tails(ctx context.Context) (map[int]int64, error) {
 	return out, err
 }
 
+// Before implements recordlog.Log.
+func (l Log) Before(ctx context.Context, partition int, at time.Time) (int64, error) {
+	return l.q().Before(ctx, loggen.BeforeParams{Partition: int64(partition), At: formatTime(at)})
+}
+
 // Expired implements recordlog.Log.
 func (l Log) Expired(ctx context.Context, partition int, age time.Duration) (int64, error) {
 	return l.q().Expired(ctx, loggen.ExpiredParams{Partition: int64(partition), AgeSeconds: seconds(age)})

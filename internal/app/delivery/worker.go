@@ -11,8 +11,13 @@ import (
 	"github.com/mycroblog/relay/internal/domain/delivery"
 )
 
-// Idle is how often a worker looks for work when nothing wakes it. Provisional until phase 9.
-const Idle = 2 * time.Second
+// The pace of the workers. Provisional until phase 9.
+const (
+	// Idle is how often a worker looks for work when nothing wakes it.
+	Idle = 2 * time.Second
+	// Rounds is how many leases a process delivers at once.
+	Rounds = 4
+)
 
 // Run takes leases with work and delivers them until ctx ends or stop is closed. A wake-up of the records sends it
 // looking at once (ADR-0002 §7).

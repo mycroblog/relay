@@ -27,6 +27,9 @@ type Log interface {
 	Tail(ctx context.Context, partition int) (int64, error)
 	// Tails returns the last position given in every partition that has had a record.
 	Tails(ctx context.Context) (map[int]int64, error)
+	// Before returns the last position of the partition before the first record the log took at or after the
+	// time, by the log's clock: the last position given when there is none.
+	Before(ctx context.Context, partition int, at time.Time) (int64, error)
 	// Expired returns a position up to which every record held in the partition was taken longer ago than age, by
 	// the log's clock, and after which the first held was not; 0 when the partition has nothing (ADR-0002 §8).
 	Expired(ctx context.Context, partition int, age time.Duration) (int64, error)

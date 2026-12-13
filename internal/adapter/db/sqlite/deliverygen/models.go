@@ -16,6 +16,12 @@ type DeliveryException struct {
 	Position  int64
 }
 
+type DeliveryJoined struct {
+	Host      string
+	Partition int64
+	Since     string
+}
+
 type DeliveryPosition struct {
 	Grp       int64
 	Partition int64

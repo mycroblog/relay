@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mycroblog/relay/internal/app/delivery"
+	"github.com/mycroblog/relay/internal/app/wake"
 	"github.com/mycroblog/relay/internal/platform/config"
 )
 
@@ -69,14 +71,40 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	// The workers stop with the process: a response in flight is sent again by whoever takes its lease next.
 	work, stopWork := context.WithCancel(ctx)
 	var workers sync.WaitGroup
+	// The delivery stops taking leases first, finishes its batches, keeps its positions and gives its leases back,
+	// within the time the environment allows (NFR-REL-6).
+	stopDelivery := make(chan struct{})
+	var deliverers sync.WaitGroup
 	if cfg.Has(config.RoleDelivery) {
-		workers.Go(func() { m.responder.Run(work, m.wake) })
+		workers.Go(func() { m.responder.Run(work, m.bell.Woken(wake.Responses)) })
 		workers.Go(func() { m.software.Run(work) })
+		workers.Go(func() { m.patrol.Run(work) })
+		workers.Go(func() {
+			for range m.bell.Told(wake.Participation, work.Done()) {
+				m.directory.Drop()
+			}
+		})
+		for range delivery.Rounds {
+			deliverers.Go(func() { m.worker.Run(work, stopDelivery, m.bell) })
+		}
+		deliverers.Go(func() { m.reserver.Run(work, stopDelivery) })
 	}
 	if cfg.Has(config.RoleIntake) {
 		workers.Go(func() { m.sweeper.Run(work) })
 	}
-	defer func() { stopWork(); workers.Wait() }()
+	defer func() {
+		close(stopDelivery)
+		done := make(chan struct{})
+		go func() { deliverers.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(cfg.ShutdownTimeout):
+			log.WarnContext(ctx, "the delivery did not finish in time: what was in flight is sent again")
+		}
+		stopWork()
+		deliverers.Wait()
+		workers.Wait()
+	}()
 	p.ready.Store(true)
 	log.InfoContext(ctx, "relay started", "version", Version, "host", cfg.Host, "roles", cfg.Roles, "listen", l.Addr().String(), "database", cfg.Database)
 

@@ -48,3 +48,11 @@ SELECT CAST(coalesce(
    ORDER BY r.position LIMIT 1),
   (SELECT max(m.position) FROM log_records m WHERE m.partition = @partition),
   0) AS INTEGER);
+
+-- name: Before :one
+-- The last position of the partition before the first record taken at or after the time.
+SELECT CAST(coalesce(
+  (SELECT r.position - 1 FROM log_records r WHERE r.partition = @partition AND r.received_at >= @at
+   ORDER BY r.position LIMIT 1),
+  (SELECT p.last_position FROM log_partitions p WHERE p.partition = @partition),
+  0) AS INTEGER);

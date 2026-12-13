@@ -103,6 +103,12 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return v, nil
 }
 
+// Retention returns how long the log keeps records (ADR-0002 §8).
+func (s *Service) Retention(ctx context.Context) (time.Duration, error) {
+	v, err := s.Settings(ctx)
+	return v.Retention, err
+}
+
 // Take takes an activity from a participant (behavior.md §3, steps 4 to 7): once, unless it is dropped. The
 // HTTP signature was checked before. The errors are intake.ErrMalformed, ErrBusy, ErrFull, and those of the
 // stores, after which the sender tries again.

@@ -33,6 +33,9 @@ type Responder struct {
 	Post  Poster
 	Now   func() time.Time
 	Log   *slog.Logger
+	// Changed tells that a participant changed: an Accept that is delivered starts the delivery to it. It may be
+	// lost.
+	Changed func()
 }
 
 // Run sends responses until ctx ends. wake tells it that one was reserved.
@@ -76,7 +79,11 @@ func (r *Responder) SendOne(ctx context.Context) (sent bool, err error) {
 	switch {
 	case err == nil && answer.Status/100 == 2:
 		log.InfoContext(ctx, "response delivered", "status", answer.Status)
-		return true, r.Store.Complete(ctx, res, true, "")
+		err := r.Store.Complete(ctx, res, true, "")
+		if err == nil && r.Changed != nil {
+			r.Changed()
+		}
+		return true, err
 	case err == nil && !transient(answer.Status):
 		// A refusal that will not change: this response is given up; the next one goes.
 		why := fmt.Sprintf("%s refused with %d: %s", res.Kind, answer.Status, answer.Snippet())

@@ -404,6 +404,15 @@ func (q *Queries) ForgetGivenUp(ctx context.Context, host string) error {
 	return err
 }
 
+const forgetJoined = `-- name: ForgetJoined :exec
+DELETE FROM delivery_joined WHERE host = $1
+`
+
+func (q *Queries) ForgetJoined(ctx context.Context, host string) error {
+	_, err := q.db.Exec(ctx, forgetJoined, host)
+	return err
+}
+
 const forgetReceiver = `-- name: ForgetReceiver :exec
 DELETE FROM delivery_receivers WHERE host = $1
 `
@@ -572,8 +581,37 @@ func (q *Queries) Health(ctx context.Context) ([]HealthRow, error) {
 	return items, nil
 }
 
+const joinedIn = `-- name: JoinedIn :many
+SELECT host, partition, since FROM delivery_joined WHERE partition BETWEEN $1 AND $2
+`
+
+type JoinedInParams struct {
+	First int32
+	Last  int32
+}
+
+func (q *Queries) JoinedIn(ctx context.Context, arg JoinedInParams) ([]DeliveryJoined, error) {
+	rows, err := q.db.Query(ctx, joinedIn, arg.First, arg.Last)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DeliveryJoined{}
+	for rows.Next() {
+		var i DeliveryJoined
+		if err := rows.Scan(&i.Host, &i.Partition, &i.Since); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const knownHosts = `-- name: KnownHosts :many
-SELECT host FROM delivery_detached UNION SELECT host FROM delivery_receivers
+SELECT host FROM delivery_detached UNION SELECT host FROM delivery_joined UNION SELECT host FROM delivery_receivers
 UNION SELECT host FROM delivery_reservations UNION SELECT host FROM delivery_given_up
 `
 
@@ -961,6 +999,22 @@ type SetDetachedParams struct {
 
 func (q *Queries) SetDetached(ctx context.Context, arg SetDetachedParams) error {
 	_, err := q.db.Exec(ctx, setDetached, arg.Host, arg.Partition, arg.Position)
+	return err
+}
+
+const setJoined = `-- name: SetJoined :exec
+INSERT INTO delivery_joined (host, partition, since) VALUES ($1, $2, $3)
+ON CONFLICT (host, partition) DO UPDATE SET since = excluded.since
+`
+
+type SetJoinedParams struct {
+	Host      string
+	Partition int32
+	Since     time.Time
+}
+
+func (q *Queries) SetJoined(ctx context.Context, arg SetJoinedParams) error {
+	_, err := q.db.Exec(ctx, setJoined, arg.Host, arg.Partition, arg.Since)
 	return err
 }
 

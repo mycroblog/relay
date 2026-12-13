@@ -4,6 +4,10 @@
 
 package deliverygen
 
+import (
+	"time"
+)
+
 type DeliveryDetached struct {
 	Host      string
 	Partition int32
@@ -14,6 +18,12 @@ type DeliveryException struct {
 	Host      string
 	Partition int32
 	Position  int64
+}
+
+type DeliveryJoined struct {
+	Host      string
+	Partition int32
+	Since     time.Time
 }
 
 type DeliveryPosition struct {
