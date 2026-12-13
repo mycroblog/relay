@@ -21,8 +21,8 @@
 | --- | --- | --- |
 | 使うサーバー | Mastodon、Misskey、`my` | Akkoma、GoToSocial、`my` |
 | `Follow` の対象 | `as:Public` | リレーの Actor |
-| フォローし返す | しない | する |
-| 配送先 | 共有 inbox。なければ個別の inbox | Actor の個別の inbox |
+| フォローし返す | しない | する（GoToSocial は処理しないが、害はない） |
+| 配送先 | 共有 inbox。なければ個別の inbox | Actor の個別の inbox。なければ共有 inbox |
 
 方式は、届いた `Follow` の対象で決める。1 つのホストの参加は 1 件だけとする。
 
@@ -39,6 +39,7 @@
 - 拒んだ相手から届いても、拒んだままにする。戻せるのは運営者だけとする。
 - `Undo` は、記録している `Follow` の `id` と一致するときだけ参加を消す。
 - 参加を消すか拒んだときは、残りの配送を取り消す。フォローし返していれば取り消す。
+- フォローし返す `Follow` には、送るたびに新しい `id` を付ける。取り消した後にもう一度フォローするときも同じにする。
 - 参加の受け付け方（承認制か自由か）を変えても、今ある参加の状態は変えない。
 
 ### 5. 応答
@@ -57,7 +58,10 @@
 - `my` は、登録された URL が Actor を返すかどうかで方式を決める。受信口が Actor を返すと、Mastodon 方式で使うつもりの登録が LitePub 方式になる。
 - Akkoma は、宛先の `/followers` が Actor の followers と一致しないと宛先から外す。
 - GoToSocial は、リレーからの配送をサーバー用 Actor の inbox だけで受け付ける。Mastodon は、個別の inbox に届いた投稿に見えないメンションを付ける。配送先を方式ごとに分けるのはこのためである。
-- Akkoma は、リレー用 Actor の `Announce` をフォロワーに送る。フォローし返さないと、投稿が届かない。
+- Akkoma は、リレー用 Actor の `Announce` をフォロワーに送る。フォローし返さないと、投稿が届かない（実機で確かめた）。
+- Akkoma 3.20 を新しく入れると、リレー用 Actor の `inbox` が `null` になり、`endpoints.sharedInbox` だけが残る。3.20 の移行処理が補うのは、移行のときにあった Actor だけである。個別の inbox だけを見ると、`Accept` すら届かない。
+- Akkoma は、取り消された `Follow` と同じ `id` の `Follow` をもう一度受けても、フォローを作り直さない。
+- GoToSocial は、サーバー用 Actor の inbox に届いた `Follow` を処理せずに捨てる。利用者ごとの送信設定（relay push）で投稿を送るので、フォローし返しは要らない。方式を相手の実装で分けないために、送ることは変えない。
 - 対象のサーバー用 Actor はすべて `Application` で、個人の利用者の型と区別できる。
 - Misskey は、`Accept` に埋め込まれた `Follow` の `actor` も読む。
 - `id` で照合しないと、方式を変えた後に届いた古い `Undo` が、新しい参加を消す。

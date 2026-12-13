@@ -1,0 +1,36 @@
+# 相互運用の試験
+
+[ADR-0010 §4](../../project/adr/0010-verification.md) の「実機で確かめてから確定する」項目と、[ADR-0007](../../project/adr/0007-receiver-capabilities.md) の能力の表を、実際のサーバーで確かめる。
+
+## 構成
+
+| 名前 | 実装 | 役割 |
+| --- | --- | --- |
+| `mastodon.test` | Mastodon 4.7.3 | secure mode（`AUTHORIZED_FETCH=true`） |
+| `open.test` | Mastodon 4.7.3 | secure mode なし |
+| `misskey.test` | Misskey 2026.10.0 | |
+| `gts.test` | GoToSocial 0.22.1 | |
+| `akkoma.test` | Akkoma 3.20.0 | 公開のイメージがないので、リリースの zip から作る |
+| `my.test` | `my` 0.3.2 | |
+| `relay.test`, `rotate.test`, `samekey.test` | `probe/` | 試験のプロセスの中で動く検証用リレー |
+
+- `stack/` が Docker Compose の定義。Caddy が私設 CA の証明書で TLS を終端し、ホスト名で振り分ける。検証用リレーへは `host-gateway` を通ってホストの `127.0.0.1:18680` に届く。
+- サードパーティのイメージはダイジェストで固定する。Mastodon の `v4.7.3` タグはリリースの後に作り直されたため、リリースのときのダイジェストを使う。
+- 届いたかは、相手の API ではなく DB を直接見て判定する。API の検索は、知らない投稿を取得しに行くので結果を変えてしまう。
+
+`probe/` はリレーの始まりではなく、試験の道具である。記録をメモリーに置き、再送せず、渡し方を自分では選ばない。何をどの形で送るかは試験が決める。
+
+## 動かし方
+
+```sh
+test/interop/stack.sh up       # 3 分ほど。test/interop/.state に証明書・秘密・トークンを置く
+go test -tags interop -count=1 -timeout 40m ./test/interop/
+test/interop/stack.sh logs     # 各コンテナのログを .state/logs に書く
+test/interop/stack.sh down     # コンテナ、ボリューム、.state を消す
+```
+
+- 結果は `.state/results.md` に、場面ごとの送り手 × 受け手の表で出る。`○` は届いた、`×` は届かなかった、`!` は試験の期待と違ったもの。
+- 期待は `capabilities_test.go` にまとめ、ADR-0007 §2 の表と対応させている。`!` が出たら、実装の版が変わったのか試験の誤りかを確かめ、ADR とこのファイルを一緒に直す。
+- 検証用リレーの鍵と参加の記録は `.state/<host>.json` に残す。相手は鍵を覚え、`Follow` を 1 度しか送らないので、2 回目以降の実行でも同じものを使う。
+- `TestKeyChangeSameID` は Misskey に古い鍵を 12 時間覚えさせる。もう一度試すには環境を作り直す。
+- 試験の外で `.state` の参加の記録と相手の DB が食い違ったら、環境を作り直す。

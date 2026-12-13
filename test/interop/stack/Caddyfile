@@ -1,0 +1,45 @@
+# TLS front of the interoperability stack: the Host header passes through unchanged, because HTTP signatures cover it.
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+(site) {
+	tls /certs/server.pem /certs/server.key
+	log {
+		output stdout
+		format json
+	}
+}
+
+https://mastodon.test {
+	import site
+	reverse_proxy mastodon:3000
+}
+https://open.test {
+	import site
+	reverse_proxy open:3000
+}
+https://misskey.test {
+	import site
+	reverse_proxy misskey:3000
+}
+https://gts.test {
+	import site
+	reverse_proxy gotosocial:8080
+}
+https://akkoma.test {
+	import site
+	reverse_proxy akkoma:4000
+}
+https://my.test {
+	import site
+	reverse_proxy my:8080
+}
+
+# The probe relays, inside `go test` on the host.
+https://relay.test, https://rotate.test, https://samekey.test {
+	import site
+	reverse_proxy probe:18680
+}

@@ -1,0 +1,9 @@
+{
+  "@context": {
+    "created": {"@id": "http://purl.org/dc/terms/created", "@type": "http://www.w3.org/2001/XMLSchema#dateTime"},
+    "creator": {"@id": "http://purl.org/dc/terms/creator", "@type": "@id"},
+    "expires": {"@id": "https://w3id.org/security#expiration", "@type": "http://www.w3.org/2001/XMLSchema#dateTime"},
+    "domain": "https://w3id.org/security#domain",
+    "nonce": "https://w3id.org/security#nonce"
+  }
+}

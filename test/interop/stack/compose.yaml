@@ -1,0 +1,232 @@
+# Real ActivityPub servers for the relay's interoperability tests (project/adr/0010-verification.md).
+# Start it with ../stack.sh, which makes the private CA, the secrets, and the accounts.
+#
+# The proxy holds every server's host name on the network, terminates TLS with a certificate of the private CA,
+# and forwards by host name. relay.test, rotate.test and samekey.test are the probe relay, which runs inside `go test` on the
+# host; the proxy reaches it as `probe`, the host's address.
+#
+# Every third-party image is pinned by digest. mastodon is the image of the v4.7.3 release itself: the tag was
+# rebuilt three weeks later and now names another digest.
+
+name: relay-interop
+
+x-mastodon-image: &mastodon-image ghcr.io/mastodon/mastodon:v4.7.3@sha256:0bf26ebfb7d694bddd2fcf0c5769642ac29d997eb42169c540963cf0f27ee6ca
+
+x-mastodon-env: &mastodon-env
+  RAILS_ENV: production
+  NODE_ENV: production
+  LOCAL_DOMAIN: mastodon.test
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_NAME: mastodon
+  DB_USER: postgres
+  DB_PASS: postgres
+  REDIS_HOST: redis-mastodon
+  REDIS_PORT: "6379"
+  # Secure mode: every ActivityPub GET must be signed, and Create and Update carry no linked data signature.
+  AUTHORIZED_FETCH: "true"
+  ALLOWED_PRIVATE_ADDRESSES: 172.29.59.0/24
+  TRUSTED_PROXY_IP: 172.29.59.0/24
+  SSL_CERT_FILE: /certs/ca.pem
+  SMTP_DELIVERY_METHOD: test
+  RAILS_LOG_TO_STDOUT: enabled
+  SECRET_KEY_BASE: ${SECRET_A:?run stack.sh}
+  OTP_SECRET: ${SECRET_A}
+  ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY: ${SECRET_B:?run stack.sh}
+  ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT: ${SECRET_B}
+  ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY: ${SECRET_B}
+
+x-open-env: &open-env
+  <<: *mastodon-env
+  LOCAL_DOMAIN: open.test
+  DB_NAME: mastodon_open
+  REDIS_HOST: redis-open
+  AUTHORIZED_FETCH: "false"
+
+x-service: &service
+  volumes:
+    - ${STATE_DIR:?run stack.sh}/certs:/certs:ro
+  networks: [fed]
+
+services:
+  proxy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${STATE_DIR}/certs:/certs:ro
+    ports: ["127.0.0.1:18643:443"]
+    extra_hosts: ["probe:host-gateway"]
+    networks:
+      fed:
+        aliases: [mastodon.test, open.test, misskey.test, gts.test, akkoma.test, my.test, relay.test, rotate.test, samekey.test]
+
+  db:
+    image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+    environment:
+      POSTGRES_PASSWORD: postgres
+    command: [postgres, -c, max_connections=300]
+    volumes:
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-interop.sh:ro
+    healthcheck: &pg-health
+      # The init scripts run on a server without TCP, so this answers only after them.
+      test: [CMD, pg_isready, -U, postgres, -h, 127.0.0.1]
+      interval: 2s
+      retries: 60
+    networks: [fed]
+
+  redis-mastodon: &redis
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 60
+    networks: [fed]
+  redis-open: *redis
+  redis-misskey: *redis
+
+  # --- Mastodon in secure mode, and one without it ---
+  mastodon-init:
+    <<: *service
+    image: *mastodon-image
+    environment: *mastodon-env
+    command: [bundle, exec, rails, "db:prepare"]
+    depends_on: {db: {condition: service_healthy}, redis-mastodon: {condition: service_healthy}}
+  mastodon:
+    <<: *service
+    image: *mastodon-image
+    environment: *mastodon-env
+    command: [bundle, exec, puma, -C, config/puma.rb]
+    depends_on: {mastodon-init: {condition: service_completed_successfully}}
+  mastodon-sidekiq:
+    <<: *service
+    image: *mastodon-image
+    environment: *mastodon-env
+    command: [bundle, exec, sidekiq]
+    depends_on: {mastodon-init: {condition: service_completed_successfully}}
+
+  open-init:
+    <<: *service
+    image: *mastodon-image
+    environment: *open-env
+    command: [bundle, exec, rails, "db:prepare"]
+    depends_on: {db: {condition: service_healthy}, redis-open: {condition: service_healthy}}
+  open:
+    <<: *service
+    image: *mastodon-image
+    environment: *open-env
+    command: [bundle, exec, puma, -C, config/puma.rb]
+    depends_on: {open-init: {condition: service_completed_successfully}}
+  open-sidekiq:
+    <<: *service
+    image: *mastodon-image
+    environment: *open-env
+    command: [bundle, exec, sidekiq]
+    depends_on: {open-init: {condition: service_completed_successfully}}
+
+  misskey:
+    <<: *service
+    image: misskey/misskey:2026.10.0@sha256:399a176e8e0e0a84829e8b7f27d2140bcd463ef58bdfb5bf1ce91b12567bd66f
+    environment:
+      NODE_EXTRA_CA_CERTS: /certs/ca.pem
+    configs: [{source: misskey, target: /misskey/.config/default.yml}]
+    depends_on: {db: {condition: service_healthy}, redis-misskey: {condition: service_healthy}}
+
+  gotosocial:
+    <<: *service
+    image: superseriousbusiness/gotosocial:0.22.1@sha256:0078ca451dda5e8c4a8630784519f99b69f48c3dda79586a9703d4bf8ea14dae
+    environment:
+      GTS_HOST: gts.test
+      GTS_PROTOCOL: https
+      GTS_BIND_ADDRESS: 0.0.0.0
+      GTS_PORT: "8080"
+      # PostgreSQL, so that the tests read every server's database in the same way.
+      GTS_DB_TYPE: postgres
+      GTS_DB_ADDRESS: db
+      GTS_DB_USER: gts
+      GTS_DB_PASSWORD: gts
+      GTS_DB_DATABASE: gts
+      GTS_LETSENCRYPT_ENABLED: "false"
+      GTS_TRUSTED_PROXIES: 172.29.59.0/24
+      GTS_HTTP_CLIENT_ALLOW_IPS: 172.29.59.0/24
+      SSL_CERT_FILE: /certs/ca.pem
+    depends_on: {db: {condition: service_healthy}}
+
+  akkoma:
+    <<: *service
+    build: ./akkoma
+    image: relay-interop-akkoma:v3.20.0
+    platform: linux/amd64
+    configs: [{source: akkoma, target: /config/akkoma.exs}]
+    depends_on: {db: {condition: service_healthy}}
+
+  my-schema:
+    <<: *service
+    image: &my-image ghcr.io/mycroblog/my:0.3.2
+    command: [schema, apply]
+    environment: &my-env
+      MY_HOST: my.test
+      MY_ROLE: all
+      MY_DATABASE: postgres
+      MY_DATABASE_URL: postgres://my:my@db:5432/my?sslmode=disable
+      MY_KEK: ${SECRET_KEK:?run stack.sh}
+      # Only the development profile may reach private addresses.
+      MY_PROFILE: development
+      MY_HTTP_ALLOW_PRIVATE_NETWORKS: "true"
+      SSL_CERT_FILE: /certs/ca.pem
+    depends_on: {db: {condition: service_healthy}}
+  my-upgrade:
+    <<: *service
+    image: *my-image
+    command: [db, upgrade]
+    environment: *my-env
+    depends_on: {my-schema: {condition: service_completed_successfully}}
+  my:
+    <<: *service
+    image: *my-image
+    environment: *my-env
+    depends_on: {my-upgrade: {condition: service_completed_successfully}}
+
+configs:
+  misskey:
+    content: |
+      url: https://misskey.test/
+      port: 3000
+      db: {host: db, port: 5432, db: misskey, user: misskey, pass: misskey}
+      dbReplications: false
+      redis: {host: redis-misskey, port: 6379}
+      fulltextSearch: {provider: sqlLike}
+      id: aidx
+      allowedPrivateNetworks: [172.29.59.0/24]
+      trustProxy: [172.29.59.0/24]
+  akkoma:
+    content: |
+      import Config
+      config :pleroma, Pleroma.Web.Endpoint,
+        url: [host: "akkoma.test", scheme: "https", port: 443],
+        http: [ip: {0, 0, 0, 0}, port: 4000],
+        secret_key_base: "${SECRET_A}",
+        live_view: [signing_salt: "${SECRET_B}"],
+        signing_salt: "${SECRET_B}"
+      config :pleroma, :instance,
+        name: "relay-interop",
+        email: "admin@akkoma.test",
+        notify_email: "admin@akkoma.test",
+        registrations_open: false,
+        allow_relay: true,
+        static_dir: "/var/lib/akkoma/static"
+      config :pleroma, :media_proxy, enabled: false
+      config :pleroma, Pleroma.Repo,
+        adapter: Ecto.Adapters.Postgres,
+        username: "akkoma", password: "akkoma", database: "akkoma", hostname: "db"
+      config :pleroma, :database, rum_enabled: false
+      config :pleroma, Pleroma.Uploaders.Local, uploads: "/var/lib/akkoma/uploads"
+      config :pleroma, Pleroma.Upload, base_url: "https://akkoma.test/media"
+      config :joken, default_signer: "${SECRET_A}"
+      config :pleroma, configurable_from_database: false
+
+networks:
+  fed:
+    ipam:
+      config:
+        - subnet: 172.29.59.0/24
+          gateway: 172.29.59.1
