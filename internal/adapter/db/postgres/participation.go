@@ -58,7 +58,7 @@ func record(r participationgen.Participant) app.Record {
 		p.FollowBack = &participation.FollowBack{ID: r.FollowBackID, State: r.FollowBackState}
 	}
 	return app.Record{Participant: p, Software: app.Software{Name: r.SoftwareName, Version: r.SoftwareVersion},
-		LastResponseError: r.LastResponseError, CreatedAt: r.CreatedAt.UTC()}
+		LastResponseError: r.LastResponseError, CreatedAt: r.CreatedAt.UTC(), DeliveringSince: r.DeliveringSince.Time.UTC()}
 }
 
 func putParams(p participation.Participant) participationgen.PutParticipantParams {

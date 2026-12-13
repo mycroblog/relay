@@ -76,8 +76,17 @@ func record(r participationgen.Participant) (app.Record, error) {
 		p.FollowBack = &participation.FollowBack{ID: r.FollowBackID, State: r.FollowBackState}
 	}
 	created, err := parseTime(r.CreatedAt)
+	if err != nil {
+		return app.Record{}, err
+	}
+	var since time.Time
+	if r.DeliveringSince.Valid {
+		if since, err = parseTime(r.DeliveringSince.String); err != nil {
+			return app.Record{}, err
+		}
+	}
 	return app.Record{Participant: p, Software: app.Software{Name: r.SoftwareName, Version: r.SoftwareVersion},
-		LastResponseError: r.LastResponseError, CreatedAt: created}, err
+		LastResponseError: r.LastResponseError, CreatedAt: created, DeliveringSince: since}, nil
 }
 
 func putParams(p participation.Participant) participationgen.PutParticipantParams {

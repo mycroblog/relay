@@ -119,6 +119,15 @@ func (s *Service) Pause(ctx context.Context, host string) (participation.Partici
 	}))
 }
 
+// PauseAutomatically stops the delivery to a participant that refuses everything: its participation is likely
+// gone on its side. The operator is shown, and resumes it (ADR-0004 §5).
+func (s *Service) PauseAutomatically(ctx context.Context, host string) (participation.Participant, error) {
+	return s.update(ctx, host, existing(func(p participation.Participant) (participation.Participant, []participation.Response, error) {
+		next, err := participation.PauseAuto(p)
+		return next, nil, err
+	}))
+}
+
 // Resume takes back a stop.
 func (s *Service) Resume(ctx context.Context, host string) (participation.Participant, error) {
 	return s.update(ctx, host, existing(func(p participation.Participant) (participation.Participant, []participation.Response, error) {

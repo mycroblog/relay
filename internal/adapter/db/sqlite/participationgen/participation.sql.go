@@ -137,7 +137,7 @@ func (q *Queries) DeleteResponse(ctx context.Context, arg DeleteResponseParams) 
 }
 
 const participant = `-- name: Participant :one
-SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, last_response_error, created_at, updated_at FROM participants WHERE host = ?1
+SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, last_response_error, created_at, updated_at FROM participants WHERE host = ?1
 `
 
 func (q *Queries) Participant(ctx context.Context, host string) (Participant, error) {
@@ -159,6 +159,7 @@ func (q *Queries) Participant(ctx context.Context, host string) (Participant, er
 		&i.SoftwareName,
 		&i.SoftwareVersion,
 		&i.SoftwareCheckedAt,
+		&i.DeliveringSince,
 		&i.LastResponseError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -167,7 +168,7 @@ func (q *Queries) Participant(ctx context.Context, host string) (Participant, er
 }
 
 const participants = `-- name: Participants :many
-SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, last_response_error, created_at, updated_at FROM participants WHERE (CAST(?1 AS TEXT) = '' OR approval = ?1) ORDER BY host
+SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, last_response_error, created_at, updated_at FROM participants WHERE (CAST(?1 AS TEXT) = '' OR approval = ?1) ORDER BY host
 `
 
 func (q *Queries) Participants(ctx context.Context, approval string) ([]Participant, error) {
@@ -195,6 +196,7 @@ func (q *Queries) Participants(ctx context.Context, approval string) ([]Particip
 			&i.SoftwareName,
 			&i.SoftwareVersion,
 			&i.SoftwareCheckedAt,
+			&i.DeliveringSince,
 			&i.LastResponseError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -225,14 +227,18 @@ func (q *Queries) PendingResponses(ctx context.Context, host string) (int64, err
 
 const putParticipant = `-- name: PutParticipant :exec
 INSERT INTO participants (host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered,
-  follow_back_id, follow_back_state, version)
+  follow_back_id, follow_back_state, version, delivering_since)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-  ?10, ?11, ?12)
+  ?10, ?11, ?12, CASE WHEN ?8 = 'delivering' THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END)
 ON CONFLICT (host) DO UPDATE SET actor = excluded.actor, inbox = excluded.inbox, method = excluded.method,
   follow_id = excluded.follow_id, follow_activity = excluded.follow_activity, approval = excluded.approval,
   delivery = excluded.delivery, accept_delivered = excluded.accept_delivered,
   follow_back_id = excluded.follow_back_id, follow_back_state = excluded.follow_back_state,
-  version = excluded.version, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  version = excluded.version,
+  delivering_since = CASE WHEN excluded.delivery = '' THEN NULL
+    WHEN excluded.delivery = 'delivering' AND participants.delivering_since IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    ELSE participants.delivering_since END,
+  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 `
 
 type PutParticipantParams struct {

@@ -26,6 +26,7 @@ type Participant struct {
 	SoftwareName      string
 	SoftwareVersion   string
 	SoftwareCheckedAt pgtype.Timestamptz
+	DeliveringSince   pgtype.Timestamptz
 	LastResponseError string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time

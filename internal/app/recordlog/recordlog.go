@@ -6,6 +6,7 @@ package recordlog
 
 import (
 	"context"
+	"time"
 
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
@@ -24,6 +25,11 @@ type Log interface {
 	Read(ctx context.Context, partition int, after int64, limit int) ([]kernel.Record, error)
 	// Tail returns the last position given in the partition; 0 when none was.
 	Tail(ctx context.Context, partition int) (int64, error)
+	// Tails returns the last position given in every partition that has had a record.
+	Tails(ctx context.Context) (map[int]int64, error)
+	// Expired returns a position up to which every record held in the partition was taken longer ago than age, by
+	// the log's clock, and after which the first held was not; 0 when the partition has nothing (ADR-0002 §8).
+	Expired(ctx context.Context, partition int, age time.Duration) (int64, error)
 	// Trim removes the records of the partition up to the position, and returns how many it removed.
 	Trim(ctx context.Context, partition int, through int64) (int, error)
 	// Size returns the total size of the records held, as kernel.Record.Size counts it.

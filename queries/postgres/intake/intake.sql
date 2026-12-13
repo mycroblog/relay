@@ -28,12 +28,14 @@ VALUES (@key, 'taken', '', now() + make_interval(secs => @keep_seconds::float8))
 ON CONFLICT (key) DO UPDATE SET state = 'taken', token = '', expires_at = EXCLUDED.expires_at;
 
 -- name: Mark :exec
--- Remembers a URI, for the longest of the times it was given.
-INSERT INTO intake_marks (kind, key, expires_at) VALUES (@kind, @key, now() + make_interval(secs => @keep_seconds::float8))
-ON CONFLICT (kind, key) DO UPDATE SET expires_at = GREATEST(intake_marks.expires_at, EXCLUDED.expires_at);
+-- Remembers a URI, for the longest of the times it was given, with the last value that is not empty.
+INSERT INTO intake_marks (kind, key, value, expires_at)
+VALUES (@kind, @key, @value, now() + make_interval(secs => @keep_seconds::float8))
+ON CONFLICT (kind, key) DO UPDATE SET expires_at = GREATEST(intake_marks.expires_at, EXCLUDED.expires_at),
+  value = CASE WHEN EXCLUDED.value <> '' THEN EXCLUDED.value ELSE intake_marks.value END;
 
 -- name: Marks :many
-SELECT kind FROM intake_marks
+SELECT kind, value FROM intake_marks
 WHERE expires_at > now() AND ((kind IN ('deleted-post', 'relayed-post') AND key = @post) OR (kind = 'deleted-author' AND key = @author));
 
 -- name: SweepActivities :execrows

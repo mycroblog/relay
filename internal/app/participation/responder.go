@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/mycroblog/relay/internal/app/outbound"
@@ -81,7 +79,7 @@ func (r *Responder) SendOne(ctx context.Context) (sent bool, err error) {
 		return true, r.Store.Complete(ctx, res, true, "")
 	case err == nil && !transient(answer.Status):
 		// A refusal that will not change: this response is given up; the next one goes.
-		why := fmt.Sprintf("%s refused with %d: %s", res.Kind, answer.Status, snippet(answer.Body))
+		why := fmt.Sprintf("%s refused with %d: %s", res.Kind, answer.Status, answer.Snippet())
 		log.WarnContext(ctx, "response refused", "status", answer.Status)
 		return true, r.Store.Complete(ctx, res, false, why)
 	}
@@ -95,7 +93,7 @@ func (r *Responder) SendOne(ctx context.Context) (sent bool, err error) {
 		}
 	} else {
 		why = fmt.Sprintf("%s answered %d", res.Kind, answer.Status)
-		after = retryAfter(answer.Header, r.Now())
+		after = min(answer.RetryAfter(r.Now()), lastRetry)
 	}
 	if r.Now().Sub(res.Created) > responseLifetime {
 		log.WarnContext(ctx, "response given up", "reason", why)
@@ -117,33 +115,4 @@ func backoff(attempts int) time.Duration {
 		d *= 2
 	}
 	return min(d, lastRetry)
-}
-
-func retryAfter(h http.Header, now time.Time) time.Duration {
-	v := h.Get("Retry-After")
-	if v == "" {
-		return 0
-	}
-	if s, err := strconv.Atoi(v); err == nil && s > 0 {
-		return min(time.Duration(s)*time.Second, lastRetry)
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		return min(max(t.Sub(now), 0), lastRetry)
-	}
-	return 0
-}
-
-// snippet is a short, plain text piece of another server's answer: shown to the operator as text, never as it came
-// (ADR-0012 §6).
-func snippet(b []byte) string {
-	s := strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, string(b))
-	if r := []rune(s); len(r) > 200 {
-		s = string(r[:200]) + "…"
-	}
-	return s
 }

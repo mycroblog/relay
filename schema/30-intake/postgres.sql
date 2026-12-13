@@ -25,6 +25,7 @@ CREATE INDEX intake_activities_expires ON intake_activities (expires_at);
 CREATE TABLE intake_marks (
   kind text NOT NULL CHECK (kind IN ('deleted-post', 'deleted-author', 'relayed-post')),
   key bytea NOT NULL,
+  value text NOT NULL DEFAULT '', -- of a relayed post: the id of its Create, when it was taken
   expires_at timestamptz NOT NULL,
   PRIMARY KEY (kind, key)
 );

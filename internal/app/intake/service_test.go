@@ -25,14 +25,14 @@ type memStore struct {
 	settings app.Settings
 	holds    map[string]string // activity: token
 	taken    map[string]bool
-	marks    map[intake.Mark]bool
+	marks    map[intake.Mark]string // by kind and URI: the value
 	failSettle,
 	failClaim error
 	released int
 }
 
 func newStore() *memStore {
-	return &memStore{settings: app.DefaultSettings, holds: map[string]string{}, taken: map[string]bool{}, marks: map[intake.Mark]bool{}}
+	return &memStore{settings: app.DefaultSettings, holds: map[string]string{}, taken: map[string]bool{}, marks: map[intake.Mark]string{}}
 }
 
 func (s *memStore) Settings(context.Context) (app.Settings, error) { return s.settings, nil }
@@ -75,7 +75,10 @@ func (s *memStore) Settle(_ context.Context, a string, _ time.Duration, marks []
 	delete(s.holds, a)
 	s.taken[a] = true
 	for _, m := range marks {
-		s.marks[m] = true
+		if old := s.marks[intake.Mark{Kind: m.Kind, URI: m.URI}]; m.Value == "" {
+			m.Value = old
+		}
+		s.marks[intake.Mark{Kind: m.Kind, URI: m.URI}] = m.Value
 	}
 	return nil
 }
@@ -83,9 +86,10 @@ func (s *memStore) Settle(_ context.Context, a string, _ time.Duration, marks []
 func (s *memStore) Known(_ context.Context, post, author string) (intake.Known, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	has := func(k intake.MarkKind, uri string) bool { _, ok := s.marks[intake.Mark{Kind: k, URI: uri}]; return ok }
 	return intake.Known{
-		PostDeleted: s.marks[intake.Mark{Kind: intake.DeletedPost, URI: post}], Relayed: s.marks[intake.Mark{Kind: intake.RelayedPost, URI: post}],
-		AuthorDeleted: s.marks[intake.Mark{Kind: intake.DeletedAuthor, URI: author}],
+		PostDeleted: has(intake.DeletedPost, post), Relayed: has(intake.RelayedPost, post),
+		Create: s.marks[intake.Mark{Kind: intake.RelayedPost, URI: post}], AuthorDeleted: has(intake.DeletedAuthor, author),
 	}, nil
 }
 

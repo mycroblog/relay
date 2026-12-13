@@ -16,6 +16,7 @@ sql:
       - schema/20-participation/postgres.sql
       - schema/30-intake/postgres.sql
       - schema/40-log/postgres.sql
+      - schema/50-delivery/postgres.sql
     queries: queries/postgres/platform
     gen:
       go: &postgres-go
@@ -35,6 +36,7 @@ sql:
       - schema/20-participation/sqlite.sql
       - schema/30-intake/sqlite.sql
       - schema/40-log/sqlite.sql
+      - schema/50-delivery/sqlite.sql
     queries: queries/sqlite/platform
     gen:
       go: &sqlite-go
@@ -114,3 +116,23 @@ sql:
         <<: *sqlite-go
         package: loggen
         out: internal/adapter/db/sqlite/loggen
+
+  - name: postgres-delivery
+    engine: postgresql
+    schema: *postgres-schema
+    queries: queries/postgres/delivery
+    gen:
+      go:
+        <<: *postgres-go
+        package: deliverygen
+        out: internal/adapter/db/postgres/deliverygen
+
+  - name: sqlite-delivery
+    engine: sqlite
+    schema: *sqlite-schema
+    queries: queries/sqlite/delivery
+    gen:
+      go:
+        <<: *sqlite-go
+        package: deliverygen
+        out: internal/adapter/db/sqlite/deliverygen

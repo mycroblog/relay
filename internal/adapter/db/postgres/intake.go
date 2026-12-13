@@ -96,7 +96,7 @@ func (s IntakeStore) Settle(ctx context.Context, activity string, keep time.Dura
 			return err
 		}
 		for _, m := range marks {
-			if err := q.Mark(ctx, intakegen.MarkParams{Kind: string(m.Kind), Key: key(m.URI), KeepSeconds: keep.Seconds()}); err != nil {
+			if err := q.Mark(ctx, intakegen.MarkParams{Kind: string(m.Kind), Key: key(m.URI), Value: m.Value, KeepSeconds: keep.Seconds()}); err != nil {
 				return err
 			}
 		}
@@ -110,23 +110,19 @@ func (s IntakeStore) Known(ctx context.Context, post, author string) (intake.Kno
 	if post != "" {
 		p = key(post)
 	}
-	kinds, err := s.q().Marks(ctx, intakegen.MarksParams{Post: p, Author: key(author)})
-	return knownOf(kinds), err
-}
-
-func knownOf(kinds []string) intake.Known {
+	rows, err := s.q().Marks(ctx, intakegen.MarksParams{Post: p, Author: key(author)})
 	var k intake.Known
-	for _, kind := range kinds {
-		switch intake.MarkKind(kind) {
+	for _, r := range rows {
+		switch intake.MarkKind(r.Kind) {
 		case intake.DeletedPost:
 			k.PostDeleted = true
 		case intake.DeletedAuthor:
 			k.AuthorDeleted = true
 		case intake.RelayedPost:
-			k.Relayed = true
+			k.Relayed, k.Create = true, r.Value
 		}
 	}
-	return k
+	return k, err
 }
 
 // Sweep implements app.Store.

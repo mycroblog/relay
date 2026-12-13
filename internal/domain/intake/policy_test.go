@@ -70,6 +70,13 @@ func TestRecord(t *testing.T) {
 	if r := intake.Record(d, intake.Known{Relayed: true}, "a.example", kernel.Signatures{}, nil); r.Relayed {
 		t.Fatal("a like is not a relayed post")
 	}
+	d.Kind = kernel.Update
+	if r := intake.Record(d, intake.Known{Relayed: true, Create: "https://a.example/c"}, "a.example", kernel.Signatures{}, nil); r.Create != "https://a.example/c" {
+		t.Fatal(r.Create)
+	}
+	if m := intake.Marks(intake.Decision{Kind: kernel.Create, Activity: "https://a.example/c", Object: "https://a.example/n"}); m[0].Value != "https://a.example/c" {
+		t.Fatal(m)
+	}
 }
 
 func TestPartitionOf(t *testing.T) {

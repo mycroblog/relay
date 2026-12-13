@@ -20,6 +20,7 @@ CREATE TABLE log_records (
   object text NOT NULL,
   sender text NOT NULL,
   visibility text NOT NULL,
+  create_activity text NOT NULL DEFAULT '',
   relayed boolean NOT NULL,
   ld_signature text NOT NULL,
   proof text NOT NULL,

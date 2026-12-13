@@ -24,6 +24,7 @@ type Participant struct {
 	SoftwareName      string
 	SoftwareVersion   string
 	SoftwareCheckedAt sql.NullString
+	DeliveringSince   sql.NullString
 	LastResponseError string
 	CreatedAt         string
 	UpdatedAt         string

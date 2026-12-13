@@ -67,7 +67,8 @@ type Record struct {
 	Object     string // the post, or the activity taken back; the author for the kinds about the author
 	Sender     string // the host of the participant that sent it
 	Visibility Visibility
-	Relayed    bool // the post of a boost was relayed before (ADR-0011 §2)
+	Relayed    bool   // the post of a boost was relayed before (ADR-0011 §2)
+	Create     string // the id of the post's Create, for an edit when it was relayed (ADR-0007 §3)
 	Signatures Signatures
 	Body       []byte
 	Received   time.Time // set by the log
@@ -75,7 +76,7 @@ type Record struct {
 
 // Size is what the record counts for in the limit of the log (ADR-0011 §4).
 func (r Record) Size() int64 {
-	return int64(len(r.Body) + len(r.ID) + len(r.Activity) + len(r.Actor) + len(r.Object) + len(r.Sender))
+	return int64(len(r.Body) + len(r.ID) + len(r.Activity) + len(r.Actor) + len(r.Object) + len(r.Sender) + len(r.Create))
 }
 
 // Partitions is the number of partitions of the log. It is fixed (ADR-0002 §2); provisional until phase 9

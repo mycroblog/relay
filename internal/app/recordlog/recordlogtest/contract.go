@@ -25,7 +25,7 @@ func record(p int, n int) kernel.Record {
 	return kernel.Record{
 		ID: fmt.Sprintf("0190a000-0000-7000-8000-%012d", n), Partition: p, Kind: kernel.Create,
 		Activity: fmt.Sprintf("https://a.example/activities/%d/%d", p, n), Actor: "https://a.example/users/alice",
-		Object: fmt.Sprintf("https://a.example/notes/%d", n), Sender: "a.example", Visibility: kernel.Unlisted, Relayed: n%2 == 0,
+		Object: fmt.Sprintf("https://a.example/notes/%d", n), Sender: "a.example", Visibility: kernel.Unlisted, Relayed: n%2 == 0, Create: fmt.Sprintf("https://a.example/c/%d", n),
 		Signatures: kernel.Signatures{LD: kernel.Valid, Proof: kernel.Unverifiable},
 		Body:       append([]byte(`{"n":`+fmt.Sprint(n)+`,"bytes":"`), 0xe3, 0x81, 0x82, '"', '}'),
 	}
@@ -34,7 +34,7 @@ func record(p int, n int) kernel.Record {
 func same(a, b kernel.Record) bool {
 	return a.ID == b.ID && a.Partition == b.Partition && a.Position == b.Position && a.Kind == b.Kind &&
 		a.Activity == b.Activity && a.Actor == b.Actor && a.Object == b.Object && a.Sender == b.Sender &&
-		a.Visibility == b.Visibility && a.Relayed == b.Relayed && a.Signatures == b.Signatures && bytes.Equal(a.Body, b.Body) &&
+		a.Visibility == b.Visibility && a.Relayed == b.Relayed && a.Create == b.Create && a.Signatures == b.Signatures && bytes.Equal(a.Body, b.Body) &&
 		a.Received.Equal(b.Received)
 }
 
@@ -124,6 +124,32 @@ func trim(t *testing.T, l recordlog.Log) {
 	}
 	if out, err := l.Append(ctx, []kernel.Record{record(p, 200)}); err != nil || out[0].Position != 6 {
 		t.Fatal(out, err)
+	}
+	tails, err := l.Tails(ctx)
+	if err != nil || tails[p] != 6 || tails[1] != 4 || tails[2] != 1 {
+		t.Fatalf("tails %v %v", tails, err)
+	}
+	if _, ok := tails[9]; ok {
+		t.Fatal("a partition that never had a record")
+	}
+	// Nothing held is older than an hour (positions 4 to 6): none of them expired.
+	if e, err := l.Expired(ctx, p, time.Hour); err != nil || e >= 4 {
+		t.Fatal(e, err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if e, err := l.Expired(ctx, p, 10*time.Millisecond); err != nil || e != 6 {
+		t.Fatal(e, err)
+	}
+	if e, err := l.Expired(ctx, 9, 0); err != nil || e != 0 {
+		t.Fatal(e, err)
+	}
+	// Only up to the first that is not expired.
+	time.Sleep(20 * time.Millisecond)
+	if _, err := l.Append(ctx, []kernel.Record{record(p, 201)}); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := l.Expired(ctx, p, 15*time.Millisecond); err != nil || e != 6 {
+		t.Fatal(e, err)
 	}
 }
 

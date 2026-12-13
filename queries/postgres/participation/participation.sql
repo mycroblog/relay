@@ -15,14 +15,18 @@ SELECT * FROM participants WHERE host = @host FOR UPDATE;
 
 -- name: PutParticipant :exec
 INSERT INTO participants (host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered,
-  follow_back_id, follow_back_state, version)
+  follow_back_id, follow_back_state, version, delivering_since)
 VALUES (@host, @actor, @inbox, @method, @follow_id, @follow_activity, @approval, @delivery, @accept_delivered,
-  @follow_back_id, @follow_back_state, @version)
+  @follow_back_id, @follow_back_state, @version, CASE WHEN @delivery = 'delivering' THEN now() END)
 ON CONFLICT (host) DO UPDATE SET actor = excluded.actor, inbox = excluded.inbox, method = excluded.method,
   follow_id = excluded.follow_id, follow_activity = excluded.follow_activity, approval = excluded.approval,
   delivery = excluded.delivery, accept_delivered = excluded.accept_delivered,
   follow_back_id = excluded.follow_back_id, follow_back_state = excluded.follow_back_state,
-  version = excluded.version, updated_at = now();
+  version = excluded.version,
+  delivering_since = CASE WHEN excluded.delivery = '' THEN NULL
+    WHEN excluded.delivery = 'delivering' AND participants.delivering_since IS NULL THEN now()
+    ELSE participants.delivering_since END,
+  updated_at = now();
 
 -- name: Participants :many
 SELECT * FROM participants WHERE (@approval::text = '' OR approval = @approval) ORDER BY host;

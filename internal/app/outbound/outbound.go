@@ -9,6 +9,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // Purpose is what a request is for. Fetches are bounded in number, overall and per host, apart from deliveries
@@ -62,3 +65,34 @@ var (
 	// ErrNetwork: the request could not be completed: name resolution, connection, TLS, or time.
 	ErrNetwork = errors.New("the request failed")
 )
+
+// RetryAfter returns how long the response asks to wait before another request: its Retry-After, in seconds or as
+// a time, 0 when it has none.
+func (r *Response) RetryAfter(now time.Time) time.Duration {
+	v := r.Header.Get("Retry-After")
+	if v == "" {
+		return 0
+	}
+	if s, err := strconv.Atoi(v); err == nil && s > 0 {
+		return time.Duration(min(s, 365*24*3600)) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(t.Sub(now), 0)
+	}
+	return 0
+}
+
+// Snippet is a short, plain text piece of the response's body: shown to the operator as text, never as it came
+// (ADR-0012 §6).
+func (r *Response) Snippet() string {
+	s := strings.Map(func(c rune) rune {
+		if c < 0x20 || c == 0x7f {
+			return ' '
+		}
+		return c
+	}, string(r.Body))
+	if rs := []rune(s); len(rs) > 200 {
+		s = string(rs[:200]) + "…"
+	}
+	return s
+}

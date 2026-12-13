@@ -28,13 +28,14 @@ VALUES (@key, 'taken', '', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(@keep_seco
 ON CONFLICT (key) DO UPDATE SET state = 'taken', token = '', expires_at = excluded.expires_at;
 
 -- name: Mark :exec
--- Remembers a URI, for the longest of the times it was given.
-INSERT INTO intake_marks (kind, key, expires_at)
-VALUES (@kind, @key, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(@keep_seconds AS TEXT) || ' seconds'))
-ON CONFLICT (kind, key) DO UPDATE SET expires_at = max(intake_marks.expires_at, excluded.expires_at);
+-- Remembers a URI, for the longest of the times it was given, with the last value that is not empty.
+INSERT INTO intake_marks (kind, key, value, expires_at)
+VALUES (@kind, @key, @value, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(@keep_seconds AS TEXT) || ' seconds'))
+ON CONFLICT (kind, key) DO UPDATE SET expires_at = max(intake_marks.expires_at, excluded.expires_at),
+  value = CASE WHEN excluded.value <> '' THEN excluded.value ELSE intake_marks.value END;
 
 -- name: Marks :many
-SELECT kind FROM intake_marks
+SELECT kind, value FROM intake_marks
 WHERE expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
   AND ((kind IN ('deleted-post', 'relayed-post') AND key = @post) OR (kind = 'deleted-author' AND key = @author));
 

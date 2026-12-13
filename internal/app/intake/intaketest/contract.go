@@ -115,15 +115,20 @@ func marks(t *testing.T, s app.Store) {
 	ctx := t.Context()
 	post, author := "https://a.example/notes/1", "https://a.example/users/alice"
 	known(t, s, post, author, intake.Known{})
-	if err := s.Settle(ctx, "https://a.example/c/1", time.Hour, []intake.Mark{{Kind: intake.RelayedPost, URI: post}}); err != nil {
+	if err := s.Settle(ctx, "https://a.example/c/1", time.Hour, []intake.Mark{{Kind: intake.RelayedPost, URI: post, Value: "https://a.example/c/1"}}); err != nil {
 		t.Fatal(err)
 	}
-	known(t, s, post, author, intake.Known{Relayed: true})
+	known(t, s, post, author, intake.Known{Relayed: true, Create: "https://a.example/c/1"})
+	// A boost of the post keeps the Create's id.
+	if err := s.Settle(ctx, "https://a.example/b/1", time.Hour, []intake.Mark{{Kind: intake.RelayedPost, URI: post}}); err != nil {
+		t.Fatal(err)
+	}
+	known(t, s, post, author, intake.Known{Relayed: true, Create: "https://a.example/c/1"})
 	known(t, s, "", author, intake.Known{})
 	if err := s.Settle(ctx, "https://a.example/d/1", time.Hour, []intake.Mark{{Kind: intake.DeletedPost, URI: post}}); err != nil {
 		t.Fatal(err)
 	}
-	known(t, s, post, author, intake.Known{Relayed: true, PostDeleted: true})
+	known(t, s, post, author, intake.Known{Relayed: true, Create: "https://a.example/c/1", PostDeleted: true})
 	if err := s.Settle(ctx, "https://a.example/d/2", time.Hour, []intake.Mark{{Kind: intake.DeletedAuthor, URI: author}}); err != nil {
 		t.Fatal(err)
 	}

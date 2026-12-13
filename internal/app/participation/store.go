@@ -45,6 +45,9 @@ type Record struct {
 	Software          Software
 	LastResponseError string
 	CreatedAt         time.Time
+	// DeliveringSince is when the delivery to the participant first started, by the database's clock: what was
+	// taken before is not sent to it (behavior.md §6). Zero while it never started; kept over a pause.
+	DeliveringSince time.Time
 }
 
 // ErrLeaseLost means that another worker took the response: its lease ran out.

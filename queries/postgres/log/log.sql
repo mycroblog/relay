@@ -8,14 +8,14 @@ ON CONFLICT (partition) DO UPDATE SET last_position = log_partitions.last_positi
 RETURNING last_position;
 
 -- name: InsertRecord :one
-INSERT INTO log_records (partition, position, id, kind, activity, actor, object, sender, visibility, relayed,
+INSERT INTO log_records (partition, position, id, kind, activity, actor, object, sender, visibility, create_activity, relayed,
   ld_signature, proof, body, size)
-VALUES (@partition, @position, @id, @kind, @activity, @actor, @object, @sender, @visibility, @relayed,
+VALUES (@partition, @position, @id, @kind, @activity, @actor, @object, @sender, @visibility, @create_activity, @relayed,
   @ld_signature, @proof, @body, @size)
 RETURNING received_at;
 
 -- name: ReadRecords :many
-SELECT partition, position, id, kind, activity, actor, object, sender, visibility, relayed, ld_signature, proof, body,
+SELECT partition, position, id, kind, activity, actor, object, sender, visibility, create_activity, relayed, ld_signature, proof, body,
   received_at
 FROM log_records WHERE partition = @partition AND position > @after ORDER BY position LIMIT @max;
 
@@ -31,3 +31,16 @@ UPDATE log_partitions SET bytes = bytes - @bytes WHERE partition = @partition;
 
 -- name: Size :one
 SELECT coalesce(sum(bytes), 0)::bigint FROM log_partitions;
+
+-- name: Tails :many
+SELECT partition, last_position FROM log_partitions;
+
+-- name: Expired :one
+-- The last position of the partition whose record was taken longer ago than the age, in seconds: before the first
+-- that was not, read in the order of positions, so that only the expired are read.
+SELECT coalesce(
+  (SELECT r.position - 1 FROM log_records r
+   WHERE r.partition = @partition AND r.received_at >= now() - make_interval(secs => @age_seconds::float8)
+   ORDER BY r.position LIMIT 1),
+  (SELECT max(m.position) FROM log_records m WHERE m.partition = @partition),
+  0)::bigint;

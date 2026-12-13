@@ -9,9 +9,10 @@ import (
 
 // Known is what the intake remembers of the post and the author of an activity.
 type Known struct {
-	PostDeleted   bool // a Delete of the post was taken (ADR-0011 §3)
-	AuthorDeleted bool // a Delete of the author's account was taken
-	Relayed       bool // the post was relayed: its Create or a boost of it was taken (ADR-0011 §2)
+	PostDeleted   bool   // a Delete of the post was taken (ADR-0011 §3)
+	AuthorDeleted bool   // a Delete of the author's account was taken
+	Relayed       bool   // the post was relayed: its Create or a boost of it was taken (ADR-0011 §2)
+	Create        string // the id of the post's Create, when it was taken
 }
 
 // Decide applies what the intake remembers and the relay's condition to a decision of Classify, and returns
@@ -48,21 +49,25 @@ const (
 	RelayedPost   MarkKind = "relayed-post"
 )
 
-// Mark is a URI to remember with what was taken.
+// Mark is a URI to remember with what was taken. Value is what a mark keeps of it: the id of the Create of a
+// relayed post; empty for the rest.
 type Mark struct {
-	Kind MarkKind
-	URI  string
+	Kind  MarkKind
+	URI   string
+	Value string
 }
 
 // Marks returns what to remember once the activity of the decision is taken.
 func Marks(d Decision) []Mark {
 	switch d.Kind {
 	case kernel.Delete:
-		return []Mark{{DeletedPost, d.Object}}
+		return []Mark{{Kind: DeletedPost, URI: d.Object}}
 	case kernel.ActorDelete:
-		return []Mark{{DeletedAuthor, d.Actor}}
-	case kernel.Create, kernel.Boost, kernel.ServerBoost:
-		return []Mark{{RelayedPost, d.Object}}
+		return []Mark{{Kind: DeletedAuthor, URI: d.Actor}}
+	case kernel.Create:
+		return []Mark{{RelayedPost, d.Object, d.Activity}}
+	case kernel.Boost, kernel.ServerBoost:
+		return []Mark{{Kind: RelayedPost, URI: d.Object}}
 	}
 	return nil
 }
@@ -78,9 +83,13 @@ func Subjects(d Decision) (post, author string) {
 
 // Record makes the record of a decision taken from the sender.
 func Record(d Decision, known Known, sender string, sig kernel.Signatures, body []byte) kernel.Record {
-	return kernel.Record{
+	r := kernel.Record{
 		Partition: kernel.PartitionOf(d.Actor), Kind: d.Kind, Activity: d.Activity, Actor: d.Actor, Object: d.Object,
 		Sender: sender, Visibility: d.Visibility, Relayed: known.Relayed && (d.Kind == kernel.Boost || d.Kind == kernel.ServerBoost),
 		Signatures: sig, Body: body,
 	}
+	if d.Kind == kernel.Update {
+		r.Create = known.Create
+	}
+	return r
 }

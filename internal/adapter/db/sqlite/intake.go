@@ -95,7 +95,7 @@ func (s IntakeStore) Settle(ctx context.Context, activity string, keep time.Dura
 		if err != nil {
 			break
 		}
-		err = q.Mark(ctx, intakegen.MarkParams{Kind: string(m.Kind), Key: key(m.URI), KeepSeconds: seconds(keep)})
+		err = q.Mark(ctx, intakegen.MarkParams{Kind: string(m.Kind), Key: key(m.URI), Value: m.Value, KeepSeconds: seconds(keep)})
 	}
 	if err != nil {
 		return errors.Join(err, tx.Rollback())
@@ -109,16 +109,16 @@ func (s IntakeStore) Known(ctx context.Context, post, author string) (intake.Kno
 	if post != "" {
 		p = key(post)
 	}
-	kinds, err := s.q().Marks(ctx, intakegen.MarksParams{Post: p, Author: key(author)})
+	rows, err := s.q().Marks(ctx, intakegen.MarksParams{Post: p, Author: key(author)})
 	var k intake.Known
-	for _, kind := range kinds {
-		switch intake.MarkKind(kind) {
+	for _, r := range rows {
+		switch intake.MarkKind(r.Kind) {
 		case intake.DeletedPost:
 			k.PostDeleted = true
 		case intake.DeletedAuthor:
 			k.AuthorDeleted = true
 		case intake.RelayedPost:
-			k.Relayed = true
+			k.Relayed, k.Create = true, r.Value
 		}
 	}
 	return k, err

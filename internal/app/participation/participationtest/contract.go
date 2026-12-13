@@ -110,6 +110,7 @@ func update(t *testing.T, s app.Store) {
 	if n, err := s.Followers(ctx); err != nil || n != 0 {
 		t.Errorf("followers: %d %v", n, err)
 	}
+	since(t, s)
 	list, err := s.Participants(ctx, participation.Rejected)
 	if err != nil || len(list) != 1 || list[0].Host != "u.example" {
 		t.Errorf("rejected: %+v %v", list, err)
@@ -265,6 +266,46 @@ func software(t *testing.T, s app.Store) {
 	}
 	if p, _, _ := s.Participant(ctx, "s.example"); p.Software != (app.Software{Name: "mastodon", Version: "4.7.3"}) {
 		t.Errorf("%+v", p.Software)
+	}
+	drain(t, s)
+}
+
+// set puts the delivery of since.example as it is given, keeping the rest.
+func set(t *testing.T, s app.Store, approval participation.Approval, d participation.Delivery) app.Record {
+	const host = "since.example"
+	t.Helper()
+	if _, err := s.Update(t.Context(), host, 0, func(cur *participation.Participant) (participation.Participant, []participation.Response, error) {
+		next := *cur
+		next.Approval, next.Delivery = approval, d
+		return next, nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := s.Participant(t.Context(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// since checks when the delivery to a participant started: set once it delivers, kept over pauses, a new
+// Follow and the wait for its Accept, and forgotten when it leaves.
+func since(t *testing.T, s app.Store) {
+	join(t, s, "since.example", "")
+	if r := set(t, s, participation.Accepted, participation.AwaitingAccept); !r.DeliveringSince.IsZero() {
+		t.Fatalf("before delivering: %v", r.DeliveringSince)
+	}
+	first := set(t, s, participation.Accepted, participation.Delivering).DeliveringSince
+	if first.IsZero() || time.Since(first) > time.Hour || time.Until(first) > time.Hour {
+		t.Fatalf("delivering since %v", first)
+	}
+	for _, d := range []participation.Delivery{participation.PausedOperator, participation.AwaitingAccept, participation.Delivering} {
+		if r := set(t, s, participation.Accepted, d); !r.DeliveringSince.Equal(first) {
+			t.Fatalf("%s: %v, want %v", d, r.DeliveringSince, first)
+		}
+	}
+	if r := set(t, s, participation.Left, participation.NotDelivering); !r.DeliveringSince.IsZero() {
+		t.Fatalf("after leaving: %v", r.DeliveringSince)
 	}
 	drain(t, s)
 }

@@ -28,6 +28,7 @@ CREATE TABLE participants (
   software_name text NOT NULL DEFAULT '',
   software_version text NOT NULL DEFAULT '',
   software_checked_at timestamptz,
+  delivering_since timestamptz, -- when the delivery first started; kept over pauses and a new Follow (ADR-0006 §4)
   last_response_error text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),

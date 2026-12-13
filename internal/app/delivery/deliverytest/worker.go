@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package deliverytest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	app "github.com/mycroblog/relay/internal/app/delivery"
+	"github.com/mycroblog/relay/internal/app/outbound"
+	"github.com/mycroblog/relay/internal/domain/delivery"
+	"github.com/mycroblog/relay/internal/domain/kernel"
+)
+
+// Worker checks the delivery on a real store and log, on a new database for each part.
+func Worker(t *testing.T, open func(t *testing.T) Env) {
+	for name, f := range map[string]func(*testing.T, *bench){
+		"order": order, "not well": notWell, "refused": refused, "pause": autoPause, "stuck": stuck,
+		"reservation": reservation, "paused": paused, "retention": retention, "since": since,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f(t, newBench(t, open(t)))
+		})
+	}
+}
+
+// answer is how a fake participant answers one post.
+type answer func(body map[string]any) (status int, header http.Header)
+
+// bench is a delivery with fake participants.
+type bench struct {
+	env      Env
+	worker   *app.Worker
+	reserver *app.Reserver
+	patrol   *app.Patrol
+
+	mu        sync.Mutex
+	targets   app.Targets
+	answers   map[string]answer
+	got       map[string][]string // the ids of what each participant took, in the order it did
+	tries     map[string]int
+	paused    []string
+	retention time.Duration
+}
+
+func newBench(t *testing.T, e Env) *bench {
+	b := &bench{env: e, targets: app.Targets{}, answers: map[string]answer{}, got: map[string][]string{}, tries: map[string]int{}, retention: 72 * time.Hour}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if testing.Verbose() {
+		logger = slog.New(slog.NewTextHandler(writer{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	targets := func(context.Context) (app.Targets, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		out := app.Targets{}
+		for k, v := range b.targets {
+			out[k] = v
+		}
+		return out, nil
+	}
+	retention := func(context.Context) (time.Duration, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.retention, nil
+	}
+	b.worker = &app.Worker{
+		Store: e.Store, Log: e.Log, Targets: targets, Post: poster{b}, Slots: slots{},
+		Relay:  delivery.Relay{Actor: "https://relay.example/actor", Followers: "https://relay.example/followers", Host: "relay.example"},
+		Pause:  b.pause,
+		Logger: logger, Retention: retention,
+	}
+	b.reserver = &app.Reserver{Worker: b.worker}
+	b.patrol = &app.Patrol{Store: e.Store, Log: e.Log, Targets: targets, Retention: retention, Logger: logger}
+	return b
+}
+
+type writer struct{ t *testing.T }
+
+func (w writer) Write(p []byte) (int, error) {
+	w.t.Log(strings.TrimSpace(string(p)))
+	return len(p), nil
+}
+
+type slots struct{}
+
+func (slots) Acquire(context.Context, string, int, time.Duration) (func(), error) {
+	return func() {}, nil
+}
+
+type poster struct{ b *bench }
+
+func (p poster) Post(_ context.Context, inbox string, body []byte) (*outbound.Response, error) {
+	host := strings.TrimSuffix(strings.TrimPrefix(inbox, "https://"), "/inbox")
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, err
+	}
+	p.b.mu.Lock()
+	a := p.b.answers[host]
+	p.b.tries[host]++
+	p.b.mu.Unlock()
+	status, header := http.StatusAccepted, http.Header{}
+	if a != nil {
+		status, header = a(doc)
+		if header == nil {
+			header = http.Header{}
+		}
+	}
+	if status/100 == 2 {
+		p.b.mu.Lock()
+		p.b.got[host] = append(p.b.got[host], idOf(doc))
+		p.b.mu.Unlock()
+	}
+	return &outbound.Response{Status: status, Header: header, Body: []byte("answer")}, nil
+}
+
+// idOf names what was sent: the activity's id, or the object of the relay's Announce.
+func idOf(doc map[string]any) string {
+	if actor, _ := doc["actor"].(string); actor == "https://relay.example/actor" {
+		return fmt.Sprint(doc["object"])
+	}
+	return fmt.Sprint(doc["id"])
+}
+
+func (b *bench) pause(_ context.Context, host string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.paused = append(b.paused, host)
+	t := b.targets[host]
+	t.Sending = false
+	b.targets[host] = t
+	return nil
+}
+
+func (b *bench) join(host string, caps delivery.Capabilities) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.targets[host] = app.Target{Host: host, Inbox: "https://" + host + "/inbox", Caps: caps, Since: time.Now().Add(-time.Minute), Sending: true}
+}
+
+func (b *bench) set(host string, f func(*app.Target)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t := b.targets[host]
+	f(&t)
+	b.targets[host] = t
+}
+
+func (b *bench) answer(host string, a answer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answers[host] = a
+}
+
+func (b *bench) triesOf(host string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.tries[host]
+}
+
+func (b *bench) pausedHosts() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.paused)
+}
+
+func (b *bench) received(host string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.got[host])
+}
+
+// post appends a post of an author to the log, and returns its id.
+func (b *bench) post(t *testing.T, kind kernel.Kind, sender, author string, n int) string {
+	t.Helper()
+	actor := "https://" + sender + "/users/" + author
+	id := fmt.Sprintf("%s/posts/%d/%s", actor, n, kind)
+	body, _ := json.Marshal(map[string]any{"id": id, "type": "Create", "actor": actor})
+	_, err := b.env.Log.Append(t.Context(), []kernel.Record{{
+		ID: fmt.Sprintf("0190a000-0000-7000-8000-%012d", n), Partition: kernel.PartitionOf(actor), Kind: kind,
+		Activity: id, Actor: actor, Object: fmt.Sprintf("%s/notes/%d", actor, n), Sender: sender, Visibility: kernel.Public,
+		Signatures: kernel.Signatures{LD: kernel.Valid, Proof: kernel.Absent}, Body: body,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// run delivers until nothing moves.
+func (b *bench) run(t *testing.T) {
+	t.Helper()
+	for range 200 {
+		moved, err := b.worker.Once(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !moved {
+			return
+		}
+	}
+	t.Fatal("the delivery does not settle")
+}
+
+// inOrder checks that a participant took each id once, and those of one author in the order given.
+func inOrder(t *testing.T, got []string, want ...[]string) {
+	t.Helper()
+	seen := map[string]int{}
+	for i, id := range got {
+		if _, ok := seen[id]; ok {
+			t.Fatalf("%s twice: %v", id, got)
+		}
+		seen[id] = i
+	}
+	n := 0
+	for _, ids := range want {
+		n += len(ids)
+		for i, id := range ids {
+			at, ok := seen[id]
+			if !ok {
+				t.Fatalf("%s not taken: %v", id, got)
+			}
+			if i > 0 && at < seen[ids[i-1]] {
+				t.Fatalf("%s before %s: %v", id, ids[i-1], got)
+			}
+		}
+	}
+	if len(got) != n {
+		t.Fatalf("took %d, want %d: %v", len(got), n, got)
+	}
+}
+
+var misskey = delivery.CapabilitiesOf("misskey", "")
+
+// order: every participant takes every record but its own, once, those of an author in order, and the groups
+// catch up with the log.
+func order(t *testing.T, b *bench) {
+	for _, h := range []string{"a.example", "b.example", "c.example", "s.example"} {
+		b.join(h, misskey)
+	}
+	b.answer("c.example", func(map[string]any) (int, http.Header) { return http.StatusOK, nil })
+	authors := map[string][]string{}
+	for n := range 30 {
+		author := fmt.Sprintf("u%d", n%3)
+		authors[author] = append(authors[author], b.post(t, kernel.Create, "s.example", author, n+1))
+	}
+	b.run(t)
+	for _, h := range []string{"a.example", "b.example", "c.example"} {
+		inOrder(t, b.received(h), authors["u0"], authors["u1"], authors["u2"])
+	}
+	if got := b.received("s.example"); len(got) != 0 {
+		t.Fatalf("the sender took its own: %v", got)
+	}
+	if n := b.triesOf("c.example"); n != 30 {
+		t.Fatalf("%d sends for 30 records", n)
+	}
+	ov, err := b.env.Store.Overview(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tails, _ := b.env.Log.Tails(t.Context())
+	for g := range delivery.AllGroups {
+		for p, tail := range tails {
+			if ov.Positions[[2]int{g, p}] != tail {
+				t.Fatalf("group %d at %d in %d, the tail is %d", g, ov.Positions[[2]int{g, p}], p, tail)
+			}
+		}
+	}
+	if len(ov.Detached) != 0 || len(ov.Known) != 0 {
+		t.Fatalf("%+v", ov)
+	}
+	// Nothing more to do.
+	if moved, err := b.worker.Once(t.Context(), nil); err != nil || moved {
+		t.Fatal(moved, err)
+	}
+}
+
+// notWell: a participant that fails is put out of its group; the others go on. When its time comes it gets one
+// record, then the rest, each once and in order, and is put back.
+func notWell(t *testing.T, b *bench) {
+	b.join("a.example", misskey)
+	b.join("x.example", misskey)
+	// First the records of one author fail, so that those of the other may have gone before; then all; then none.
+	var sick atomic.Int32
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if s := sick.Load(); s == 1 || s == 0 && strings.Contains(idOf(doc), "/u0/") {
+			return http.StatusServiceUnavailable, http.Header{"Retry-After": {"30"}}
+		}
+		return http.StatusAccepted, nil
+	})
+	authors := map[string][]string{}
+	for n := range 20 {
+		author := fmt.Sprintf("u%d", n%2)
+		authors[author] = append(authors[author], b.post(t, kernel.Create, "s.example", author, n+1))
+	}
+	b.run(t)
+	inOrder(t, b.received("a.example"), authors["u0"], authors["u1"])
+	ov, err := b.env.Store.Overview(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := ov.Health["x.example"]
+	if len(ov.Detached["x.example"]) == 0 || h.Failures != 1 || h.Reason != "status 503" || time.Until(h.NextTry) < 20*time.Second {
+		t.Fatalf("%+v", ov)
+	}
+	// More records: the group goes on without it.
+	for n := 20; n < 24; n++ {
+		author := fmt.Sprintf("u%d", n%2)
+		authors[author] = append(authors[author], b.post(t, kernel.Create, "s.example", author, n+1))
+	}
+	b.run(t)
+	inOrder(t, b.received("a.example"), authors["u0"], authors["u1"])
+	before := len(b.received("x.example"))
+	// Its time comes while it is still not well: one try, no more.
+	sick.Store(1)
+	b.env.Rewind(t, time.Hour)
+	tries := b.triesOf("x.example")
+	b.run(t)
+	if b.triesOf("x.example") != tries+1 || len(b.received("x.example")) != before {
+		t.Fatalf("%d tries, %d taken", b.triesOf("x.example")-tries, len(b.received("x.example"))-before)
+	}
+	sick.Store(2)
+	b.env.Rewind(t, time.Hour)
+	b.run(t)
+	inOrder(t, b.received("x.example"), authors["u0"], authors["u1"])
+	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Detached) != 0 || ov.Health["x.example"].Failures != 0 {
+		t.Fatalf("%+v %v", ov, err)
+	}
+}
+
+// refused: a record refused for good is given up, counted with the answer, and the next goes.
+func refused(t *testing.T, b *bench) {
+	b.join("x.example", misskey)
+	var ids []string
+	for n := range 5 {
+		ids = append(ids, b.post(t, kernel.Create, "s.example", "u0", n+1))
+	}
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if idOf(doc) == ids[2] {
+			return http.StatusGone, nil
+		}
+		return http.StatusAccepted, nil
+	})
+	b.run(t)
+	inOrder(t, b.received("x.example"), append(slices.Clone(ids[:2]), ids[3:]...))
+	rep, err := b.env.Store.Report(t.Context(), "x.example")
+	if err != nil || rep.Counts[app.Refused] != 1 || len(rep.Recent) != 1 || rep.Recent[0].Activity != ids[2] ||
+		rep.Recent[0].Response != "status 410: answer" {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Detached) != 0 {
+		t.Fatalf("%+v", ov.Detached)
+	}
+}
+
+// autoPause: a participant that refuses every new post is paused for the operator to see, not removed.
+func autoPause(t *testing.T, b *bench) {
+	b.join("x.example", misskey)
+	b.answer("x.example", func(map[string]any) (int, http.Header) { return http.StatusForbidden, nil })
+	for n := range delivery.RefusalsToPause - 1 {
+		b.post(t, kernel.Create, "s.example", fmt.Sprintf("u%d", n%5), n+1)
+	}
+	b.run(t)
+	if len(b.pausedHosts()) != 0 {
+		t.Fatal("paused too soon")
+	}
+	b.post(t, kernel.Create, "s.example", "u0", 1000)
+	b.run(t)
+	if p := b.pausedHosts(); len(p) != 1 || p[0] != "x.example" {
+		t.Fatalf("paused %v", p)
+	}
+	// Then nothing more is sent to it: what comes waits for it.
+	tries := b.triesOf("x.example")
+	b.post(t, kernel.Create, "s.example", "u0", 1001)
+	b.run(t)
+	if b.triesOf("x.example") != tries {
+		t.Fatal("sent to a paused participant")
+	}
+	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Detached["x.example"]) == 0 {
+		t.Fatal("not out of its group")
+	}
+}
+
+// stuck: one record that keeps failing while the others would go through is given up; the rest follow.
+func stuck(t *testing.T, b *bench) {
+	b.join("x.example", misskey)
+	bad := b.post(t, kernel.Create, "s.example", "u0", 1)
+	rest := map[string][]string{}
+	for n := 2; n < 6; n++ {
+		author := fmt.Sprintf("u%d", n%2+1)
+		rest[author] = append(rest[author], b.post(t, kernel.Create, "s.example", author, n))
+	}
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if idOf(doc) == bad {
+			return http.StatusInternalServerError, nil
+		}
+		return http.StatusAccepted, nil
+	})
+	b.run(t)
+	// The record of another author to tell the record's problem from the participant's: one taken after.
+	rest["u1"] = append(rest["u1"], b.post(t, kernel.Create, "s.example", "u1", 6))
+	// Each try comes after a wait; which partitions a lease takes first decides how many it needs.
+	for range 4 * delivery.StuckAfter {
+		if rep, _ := b.env.Store.Report(t.Context(), "x.example"); rep.Counts[app.Stuck] > 0 {
+			break
+		}
+		b.env.Rewind(t, 3*time.Hour)
+		b.run(t)
+	}
+	inOrder(t, b.received("x.example"), rest["u1"], rest["u2"])
+	rep, err := b.env.Store.Report(t.Context(), "x.example")
+	if err != nil || rep.Counts[app.Stuck] != 1 || rep.Recent[0].Activity != bad {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Detached) != 0 || ov.Health["x.example"].Failures != 0 {
+		t.Fatalf("%+v", ov)
+	}
+}
+
+// reservation: an edit from a server that caches its posts goes to one that fetches them again after a while, out
+// of the group's order.
+func reservation(t *testing.T, b *bench) {
+	b.join("m.example", delivery.CapabilitiesOf("mastodon", ""))
+	b.join("my.example", delivery.CapabilitiesOf("my", ""))
+	edit := b.post(t, kernel.Update, "m.example", "u0", 1)
+	later := b.post(t, kernel.Create, "m.example", "u0", 2)
+	b.run(t)
+	if got := b.received("my.example"); len(got) != 1 || got[0] != later {
+		t.Fatalf("%v", got)
+	}
+	if n, err := b.reserver.Once(t.Context()); err != nil || n != 0 {
+		t.Fatal("sent before its time", n, err)
+	}
+	b.env.Rewind(t, delivery.EditDelay)
+	if n, err := b.reserver.Once(t.Context()); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if got := b.received("my.example"); len(got) != 2 || got[1] != edit {
+		t.Fatalf("%v", got)
+	}
+	if n, err := b.reserver.Once(t.Context()); err != nil || n != 0 {
+		t.Fatal("sent twice", n, err)
+	}
+}
+
+// paused: what comes while a participant is paused waits for it, and goes in order when it resumes.
+func paused(t *testing.T, b *bench) {
+	b.join("a.example", misskey)
+	b.join("x.example", misskey)
+	var ids []string
+	ids = append(ids, b.post(t, kernel.Create, "s.example", "u0", 1))
+	b.run(t)
+	b.set("x.example", func(t *app.Target) { t.Sending = false })
+	for n := 2; n < 6; n++ {
+		ids = append(ids, b.post(t, kernel.Create, "s.example", "u0", n))
+	}
+	b.run(t)
+	if got := b.received("x.example"); len(got) != 1 {
+		t.Fatalf("%v", got)
+	}
+	b.set("x.example", func(t *app.Target) { t.Sending = true })
+	b.run(t)
+	inOrder(t, b.received("x.example"), ids)
+	inOrder(t, b.received("a.example"), ids)
+}
+
+// retention: what leaves the log before a participant had it is counted as given up.
+func retention(t *testing.T, b *bench) {
+	b.join("a.example", misskey)
+	b.join("x.example", misskey)
+	b.answer("x.example", func(map[string]any) (int, http.Header) { return http.StatusBadGateway, nil })
+	for n := range 6 {
+		b.post(t, kernel.Create, "s.example", "u0", n+1)
+	}
+	b.run(t)
+	// While a participant is behind, the log keeps what it has not had.
+	if err := b.patrol.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p := kernel.PartitionOf("https://s.example/users/u0")
+	if recs, _ := b.env.Log.Read(t.Context(), p, 0, 100); len(recs) != 6 {
+		t.Fatalf("%d held", len(recs))
+	}
+	b.mu.Lock()
+	b.retention = time.Millisecond
+	b.mu.Unlock()
+	time.Sleep(10 * time.Millisecond)
+	if err := b.patrol.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if recs, _ := b.env.Log.Read(t.Context(), p, 0, 100); len(recs) != 0 {
+		t.Fatalf("%d held", len(recs))
+	}
+	b.answer("x.example", nil)
+	b.env.Rewind(t, time.Hour)
+	b.run(t)
+	if got := b.received("x.example"); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+	rep, err := b.env.Store.Report(t.Context(), "x.example")
+	if err != nil || rep.Counts[app.Expired] != 6 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Detached) != 0 {
+		t.Fatalf("%+v", ov.Detached)
+	}
+	// A participant that leaves is forgotten.
+	b.mu.Lock()
+	delete(b.targets, "x.example")
+	b.mu.Unlock()
+	if err := b.patrol.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Known) != 0 {
+		t.Fatalf("%+v", ov.Known)
+	}
+}
+
+// since: what was taken before a participant joined is not sent to it.
+func since(t *testing.T, b *bench) {
+	b.join("a.example", misskey)
+	old := b.post(t, kernel.Create, "s.example", "u0", 1)
+	time.Sleep(10 * time.Millisecond)
+	b.mu.Lock()
+	b.targets["n.example"] = app.Target{Host: "n.example", Inbox: "https://n.example/inbox", Caps: misskey, Since: time.Now(), Sending: true}
+	b.mu.Unlock()
+	time.Sleep(10 * time.Millisecond)
+	fresh := b.post(t, kernel.Create, "s.example", "u0", 2)
+	b.run(t)
+	inOrder(t, b.received("a.example"), []string{old, fresh})
+	inOrder(t, b.received("n.example"), []string{fresh})
+}

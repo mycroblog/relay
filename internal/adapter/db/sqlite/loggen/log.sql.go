@@ -32,29 +32,54 @@ func (q *Queries) AdvancePartition(ctx context.Context, arg AdvancePartitionPara
 	return last_position, err
 }
 
+const expired = `-- name: Expired :one
+SELECT CAST(coalesce(
+  (SELECT r.position - 1 FROM log_records r
+   WHERE r.partition = ?1
+     AND r.received_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || CAST(?2 AS TEXT) || ' seconds')
+   ORDER BY r.position LIMIT 1),
+  (SELECT max(m.position) FROM log_records m WHERE m.partition = ?1),
+  0) AS INTEGER)
+`
+
+type ExpiredParams struct {
+	Partition  int64
+	AgeSeconds string
+}
+
+// The last position of the partition whose record was taken longer ago than the age, in seconds: before the first
+// that was not, read in the order of positions, so that only the expired are read.
+func (q *Queries) Expired(ctx context.Context, arg ExpiredParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, expired, arg.Partition, arg.AgeSeconds)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertRecord = `-- name: InsertRecord :one
-INSERT INTO log_records (partition, position, id, kind, activity, actor, object, sender, visibility, relayed,
+INSERT INTO log_records (partition, position, id, kind, activity, actor, object, sender, visibility, create_activity, relayed,
   ld_signature, proof, body, size)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-  ?11, ?12, ?13, ?14)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+  ?12, ?13, ?14, ?15)
 RETURNING received_at
 `
 
 type InsertRecordParams struct {
-	Partition   int64
-	Position    int64
-	ID          string
-	Kind        string
-	Activity    string
-	Actor       string
-	Object      string
-	Sender      string
-	Visibility  string
-	Relayed     int64
-	LdSignature string
-	Proof       string
-	Body        []byte
-	Size        int64
+	Partition      int64
+	Position       int64
+	ID             string
+	Kind           string
+	Activity       string
+	Actor          string
+	Object         string
+	Sender         string
+	Visibility     string
+	CreateActivity string
+	Relayed        int64
+	LdSignature    string
+	Proof          string
+	Body           []byte
+	Size           int64
 }
 
 func (q *Queries) InsertRecord(ctx context.Context, arg InsertRecordParams) (string, error) {
@@ -68,6 +93,7 @@ func (q *Queries) InsertRecord(ctx context.Context, arg InsertRecordParams) (str
 		arg.Object,
 		arg.Sender,
 		arg.Visibility,
+		arg.CreateActivity,
 		arg.Relayed,
 		arg.LdSignature,
 		arg.Proof,
@@ -80,7 +106,7 @@ func (q *Queries) InsertRecord(ctx context.Context, arg InsertRecordParams) (str
 }
 
 const readRecords = `-- name: ReadRecords :many
-SELECT partition, position, id, kind, activity, actor, object, sender, visibility, relayed, ld_signature, proof, body,
+SELECT partition, position, id, kind, activity, actor, object, sender, visibility, create_activity, relayed, ld_signature, proof, body,
   received_at
 FROM log_records WHERE partition = ?1 AND position > ?2 ORDER BY position LIMIT ?3
 `
@@ -92,20 +118,21 @@ type ReadRecordsParams struct {
 }
 
 type ReadRecordsRow struct {
-	Partition   int64
-	Position    int64
-	ID          string
-	Kind        string
-	Activity    string
-	Actor       string
-	Object      string
-	Sender      string
-	Visibility  string
-	Relayed     int64
-	LdSignature string
-	Proof       string
-	Body        []byte
-	ReceivedAt  string
+	Partition      int64
+	Position       int64
+	ID             string
+	Kind           string
+	Activity       string
+	Actor          string
+	Object         string
+	Sender         string
+	Visibility     string
+	CreateActivity string
+	Relayed        int64
+	LdSignature    string
+	Proof          string
+	Body           []byte
+	ReceivedAt     string
 }
 
 func (q *Queries) ReadRecords(ctx context.Context, arg ReadRecordsParams) ([]ReadRecordsRow, error) {
@@ -127,6 +154,7 @@ func (q *Queries) ReadRecords(ctx context.Context, arg ReadRecordsParams) ([]Rea
 			&i.Object,
 			&i.Sender,
 			&i.Visibility,
+			&i.CreateActivity,
 			&i.Relayed,
 			&i.LdSignature,
 			&i.Proof,
@@ -188,6 +216,38 @@ func (q *Queries) Tail(ctx context.Context, partition int64) ([]int64, error) {
 			return nil, err
 		}
 		items = append(items, last_position)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const tails = `-- name: Tails :many
+SELECT partition, last_position FROM log_partitions
+`
+
+type TailsRow struct {
+	Partition    int64
+	LastPosition int64
+}
+
+func (q *Queries) Tails(ctx context.Context) ([]TailsRow, error) {
+	rows, err := q.db.QueryContext(ctx, tails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TailsRow{}
+	for rows.Next() {
+		var i TailsRow
+		if err := rows.Scan(&i.Partition, &i.LastPosition); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

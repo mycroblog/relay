@@ -75,25 +75,32 @@ func (q *Queries) HoldActivity(ctx context.Context, arg HoldActivityParams) ([]s
 }
 
 const mark = `-- name: Mark :exec
-INSERT INTO intake_marks (kind, key, expires_at)
-VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(?3 AS TEXT) || ' seconds'))
-ON CONFLICT (kind, key) DO UPDATE SET expires_at = max(intake_marks.expires_at, excluded.expires_at)
+INSERT INTO intake_marks (kind, key, value, expires_at)
+VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(?4 AS TEXT) || ' seconds'))
+ON CONFLICT (kind, key) DO UPDATE SET expires_at = max(intake_marks.expires_at, excluded.expires_at),
+  value = CASE WHEN excluded.value <> '' THEN excluded.value ELSE intake_marks.value END
 `
 
 type MarkParams struct {
 	Kind        string
 	Key         []byte
+	Value       string
 	KeepSeconds string
 }
 
-// Remembers a URI, for the longest of the times it was given.
+// Remembers a URI, for the longest of the times it was given, with the last value that is not empty.
 func (q *Queries) Mark(ctx context.Context, arg MarkParams) error {
-	_, err := q.db.ExecContext(ctx, mark, arg.Kind, arg.Key, arg.KeepSeconds)
+	_, err := q.db.ExecContext(ctx, mark,
+		arg.Kind,
+		arg.Key,
+		arg.Value,
+		arg.KeepSeconds,
+	)
 	return err
 }
 
 const marks = `-- name: Marks :many
-SELECT kind FROM intake_marks
+SELECT kind, value FROM intake_marks
 WHERE expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
   AND ((kind IN ('deleted-post', 'relayed-post') AND key = ?1) OR (kind = 'deleted-author' AND key = ?2))
 `
@@ -103,19 +110,24 @@ type MarksParams struct {
 	Author []byte
 }
 
-func (q *Queries) Marks(ctx context.Context, arg MarksParams) ([]string, error) {
+type MarksRow struct {
+	Kind  string
+	Value string
+}
+
+func (q *Queries) Marks(ctx context.Context, arg MarksParams) ([]MarksRow, error) {
 	rows, err := q.db.QueryContext(ctx, marks, arg.Post, arg.Author)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []MarksRow{}
 	for rows.Next() {
-		var kind string
-		if err := rows.Scan(&kind); err != nil {
+		var i MarksRow
+		if err := rows.Scan(&i.Kind, &i.Value); err != nil {
 			return nil, err
 		}
-		items = append(items, kind)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

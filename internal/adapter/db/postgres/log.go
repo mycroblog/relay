@@ -7,6 +7,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -63,7 +64,7 @@ func (l Log) Append(ctx context.Context, records []kernel.Record) ([]kernel.Reco
 				r.Position = pos
 				r.Received, err = q.InsertRecord(ctx, loggen.InsertRecordParams{
 					Partition: int4(p), Position: pos, ID: pgtype.UUID{Bytes: id, Valid: true}, Kind: string(r.Kind),
-					Activity: r.Activity, Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: string(r.Visibility),
+					Activity: r.Activity, Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: string(r.Visibility), CreateActivity: r.Create,
 					Relayed: r.Relayed, LdSignature: string(r.Signatures.LD), Proof: string(r.Signatures.Proof), Body: r.Body, Size: r.Size(),
 				})
 				if err != nil {
@@ -91,7 +92,7 @@ func (l Log) Read(ctx context.Context, partition int, after int64, limit int) ([
 	for i, r := range rows {
 		out[i] = kernel.Record{
 			ID: uuid.UUID(r.ID.Bytes).String(), Partition: int(r.Partition), Position: r.Position, Kind: kernel.Kind(r.Kind),
-			Activity: r.Activity, Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: kernel.Visibility(r.Visibility),
+			Activity: r.Activity, Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: kernel.Visibility(r.Visibility), Create: r.CreateActivity,
 			Relayed: r.Relayed, Signatures: kernel.Signatures{LD: kernel.Verdict(r.LdSignature), Proof: kernel.Verdict(r.Proof)},
 			Body: r.Body, Received: r.ReceivedAt.UTC(),
 		}
@@ -106,6 +107,21 @@ func (l Log) Tail(ctx context.Context, partition int) (int64, error) {
 		return 0, err
 	}
 	return t[0], nil
+}
+
+// Tails implements recordlog.Log.
+func (l Log) Tails(ctx context.Context) (map[int]int64, error) {
+	rows, err := l.q().Tails(ctx)
+	out := make(map[int]int64, len(rows))
+	for _, r := range rows {
+		out[int(r.Partition)] = r.LastPosition
+	}
+	return out, err
+}
+
+// Expired implements recordlog.Log.
+func (l Log) Expired(ctx context.Context, partition int, age time.Duration) (int64, error) {
+	return l.q().Expired(ctx, loggen.ExpiredParams{Partition: int4(partition), AgeSeconds: age.Seconds()})
 }
 
 // Trim implements recordlog.Log.

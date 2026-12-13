@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite/loggen"
 	"github.com/mycroblog/relay/internal/app/recordlog"
@@ -54,7 +55,7 @@ func (l Log) Append(ctx context.Context, records []kernel.Record) ([]kernel.Reco
 			r.Position = next[r.Partition]
 			at, err := q.InsertRecord(ctx, loggen.InsertRecordParams{
 				Partition: int64(r.Partition), Position: r.Position, ID: r.ID, Kind: string(r.Kind), Activity: r.Activity,
-				Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: string(r.Visibility), Relayed: boolInt(r.Relayed),
+				Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: string(r.Visibility), CreateActivity: r.Create, Relayed: boolInt(r.Relayed),
 				LdSignature: string(r.Signatures.LD), Proof: string(r.Signatures.Proof), Body: r.Body, Size: r.Size(),
 			})
 			if err != nil {
@@ -89,7 +90,7 @@ func (l Log) Read(ctx context.Context, partition int, after int64, limit int) ([
 		}
 		out[i] = kernel.Record{
 			ID: r.ID, Partition: int(r.Partition), Position: r.Position, Kind: kernel.Kind(r.Kind), Activity: r.Activity,
-			Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: kernel.Visibility(r.Visibility), Relayed: r.Relayed != 0,
+			Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: kernel.Visibility(r.Visibility), Create: r.CreateActivity, Relayed: r.Relayed != 0,
 			Signatures: kernel.Signatures{LD: kernel.Verdict(r.LdSignature), Proof: kernel.Verdict(r.Proof)}, Body: r.Body, Received: at,
 		}
 	}
@@ -103,6 +104,21 @@ func (l Log) Tail(ctx context.Context, partition int) (int64, error) {
 		return 0, err
 	}
 	return t[0], nil
+}
+
+// Tails implements recordlog.Log.
+func (l Log) Tails(ctx context.Context) (map[int]int64, error) {
+	rows, err := l.q().Tails(ctx)
+	out := make(map[int]int64, len(rows))
+	for _, r := range rows {
+		out[int(r.Partition)] = r.LastPosition
+	}
+	return out, err
+}
+
+// Expired implements recordlog.Log.
+func (l Log) Expired(ctx context.Context, partition int, age time.Duration) (int64, error) {
+	return l.q().Expired(ctx, loggen.ExpiredParams{Partition: int64(partition), AgeSeconds: seconds(age)})
 }
 
 // Trim implements recordlog.Log.
