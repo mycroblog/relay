@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,11 +40,17 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	log.InfoContext(ctx, "relay keys", "current", keys.Current().KeyID, "older", len(keys.Older()))
+	m, err := assemble(cfg, log, db, keys)
+	if err != nil {
+		return err
+	}
+	defer m.client.Close()
 
 	p := &Process{cfg: cfg, log: log, db: db}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", p.livez)
 	mux.HandleFunc("GET /readyz", p.readyz)
+	m.routes(cfg, mux)
 
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Listen)
 	if err != nil {
@@ -59,6 +66,14 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
+	// The workers stop with the process: a response in flight is sent again by whoever takes its lease next.
+	work, stopWork := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	if cfg.Has(config.RoleDelivery) {
+		workers.Go(func() { m.responder.Run(work, m.wake) })
+		workers.Go(func() { m.software.Run(work) })
+	}
+	defer func() { stopWork(); workers.Wait() }()
 	p.ready.Store(true)
 	log.InfoContext(ctx, "relay started", "version", Version, "host", cfg.Host, "roles", cfg.Roles, "listen", l.Addr().String(), "database", cfg.Database)
 

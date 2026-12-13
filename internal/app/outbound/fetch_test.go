@@ -54,9 +54,10 @@ func fetcher(t *testing.T, s *server) *outbound.Fetcher {
 		t.Fatal(err)
 	}
 	return &outbound.Fetcher{
-		Client: s,
-		Key:    func() signature.Signer { return signature.Signer{KeyID: "https://relay.example/actor#key-1", Key: k} },
-		Now:    time.Now,
+		Client:  s,
+		Key:     func() signature.Signer { return signature.Signer{KeyID: "https://relay.example/actor#key-1", Key: k} },
+		Schemes: &outbound.MemorySchemes{},
+		Now:     time.Now,
 	}
 }
 

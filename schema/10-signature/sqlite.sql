@@ -13,3 +13,10 @@ CREATE TABLE remote_keys (
 ) STRICT;
 
 CREATE INDEX remote_keys_owner ON remote_keys (owner);
+
+-- The form of HTTP signature that each host took last; draft-cavage until a host refuses it (ADR-0005 §3).
+CREATE TABLE peer_schemes (
+  host TEXT PRIMARY KEY CHECK (host <> ''),
+  scheme TEXT NOT NULL CHECK (scheme IN ('draft-cavage', 'rfc9421')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;

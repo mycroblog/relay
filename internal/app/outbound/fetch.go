@@ -10,7 +10,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	"github.com/mycroblog/relay/internal/domain/signature"
@@ -44,34 +43,9 @@ type Document struct {
 type Fetcher struct {
 	Client Client
 	// Key is the relay's key in use.
-	Key func() signature.Signer
-	Now func() time.Time
-
-	// schemes remembers, per host, the form of signature that the host took last; draft-cavage until a host
-	// refuses it (ADR-0005 §3).
-	mu      sync.Mutex
-	schemes map[string]signature.Scheme
-}
-
-// maxSchemes bounds what the fetcher remembers; past it, it starts over with draft-cavage for every host.
-const maxSchemes = 10000
-
-func (f *Fetcher) scheme(host string) signature.Scheme {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if s, ok := f.schemes[host]; ok {
-		return s
-	}
-	return signature.Cavage
-}
-
-func (f *Fetcher) remember(host string, s signature.Scheme) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.schemes == nil || len(f.schemes) >= maxSchemes {
-		f.schemes = map[string]signature.Scheme{}
-	}
-	f.schemes[host] = s
+	Key     func() signature.Signer
+	Schemes Schemes
+	Now     func() time.Time
 }
 
 // Fetch gets the document at raw. The document's id must be on the host that the last response came from
@@ -82,21 +56,15 @@ func (f *Fetcher) Fetch(ctx context.Context, raw string) (Document, error) {
 		return Document{}, fmt.Errorf("%w: %w", ErrForbidden, err)
 	}
 	u.Fragment = ""
-	host := u.Hostname()
-	scheme := f.scheme(host)
-	res, err := f.get(ctx, u, scheme)
-	if err == nil && (res.Status == http.StatusUnauthorized || res.Status == http.StatusBadRequest) {
-		// Sign once in the other form (ADR-0005 §3).
-		scheme = scheme.Other()
-		res, err = f.get(ctx, u, scheme)
-	}
+	res, err := signedWithFallback(ctx, f.Schemes, u.Hostname(), func(scheme signature.Scheme) (*Response, error) {
+		return f.get(ctx, u, scheme)
+	})
 	if err != nil {
 		return Document{}, err
 	}
 	if res.Status != http.StatusOK {
 		return Document{}, &StatusError{Status: res.Status}
 	}
-	f.remember(host, scheme)
 	if mt, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type")); mt != "application/activity+json" && mt != "application/ld+json" && mt != "application/json" {
 		return Document{}, fmt.Errorf("%w: the content type %q", ErrDocument, mt)
 	}
@@ -119,4 +87,31 @@ func (f *Fetcher) get(ctx context.Context, u *url.URL, scheme signature.Scheme) 
 	}
 	h.Set("Accept", Accept)
 	return f.Client.Do(ctx, Request{Purpose: Fetch, Method: http.MethodGet, URL: u, Header: h})
+}
+
+// signedWithFallback sends a request signed in the form the host took last and, when the host answers 400 or 401,
+// once more in the other form; it remembers the form that the host took (ADR-0005 §3).
+func signedWithFallback(ctx context.Context, schemes Schemes, host string, send func(signature.Scheme) (*Response, error)) (*Response, error) {
+	scheme, err := schemes.Scheme(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	res, err := send(scheme)
+	if err != nil {
+		return nil, err
+	}
+	if res.Status != http.StatusUnauthorized && res.Status != http.StatusBadRequest {
+		return res, nil
+	}
+	other := scheme.Other()
+	retried, err := send(other)
+	if err != nil {
+		return nil, err
+	}
+	if retried.Status/100 == 2 {
+		if err := schemes.Remember(ctx, host, other); err != nil {
+			return nil, err
+		}
+	}
+	return retried, nil
 }

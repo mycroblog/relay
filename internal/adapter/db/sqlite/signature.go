@@ -63,3 +63,17 @@ func (s SignatureStore) PutRemoteKey(ctx context.Context, k app.StoredKey) error
 		FetchedAt: formatTime(k.FetchedAt),
 	})
 }
+
+// Scheme implements outbound.Schemes.
+func (s SignatureStore) Scheme(ctx context.Context, host string) (signature.Scheme, error) {
+	v, err := s.read.PeerScheme(ctx, host)
+	if errors.Is(err, sql.ErrNoRows) {
+		return signature.Cavage, nil
+	}
+	return signature.Scheme(v), err
+}
+
+// Remember implements outbound.Schemes.
+func (s SignatureStore) Remember(ctx context.Context, host string, scheme signature.Scheme) error {
+	return s.write.SetPeerScheme(ctx, signaturegen.SetPeerSchemeParams{Host: host, Scheme: string(scheme)})
+}

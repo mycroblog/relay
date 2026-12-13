@@ -17,6 +17,7 @@ func TestSignatureStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		signaturetest.Store(t, d.Signature())
+		signaturetest.Schemes(t, d.Signature())
 	})
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
@@ -25,5 +26,6 @@ func TestSignatureStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		signaturetest.Store(t, d.Signature())
+		signaturetest.Schemes(t, d.Signature())
 	})
 }

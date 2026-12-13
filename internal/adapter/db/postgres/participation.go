@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package postgres
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mycroblog/relay/internal/adapter/db/postgres/participationgen"
+	app "github.com/mycroblog/relay/internal/app/participation"
+	"github.com/mycroblog/relay/internal/domain/participation"
+)
+
+// ParticipationStore is the store of the participation module.
+type ParticipationStore struct{ db *DB }
+
+var _ app.Store = ParticipationStore{}
+
+// Participation returns the store of the participation module.
+func (d *DB) Participation() ParticipationStore { return ParticipationStore{d} }
+
+func (s ParticipationStore) q() *participationgen.Queries { return participationgen.New(s.db.Pool) }
+
+// inTx runs f in a transaction, and commits when it returns nil.
+func (s ParticipationStore) inTx(ctx context.Context, f func(q *participationgen.Queries) error) error {
+	return pgx.BeginFunc(ctx, s.db.Pool, func(tx pgx.Tx) error { return f(participationgen.New(tx)) })
+}
+
+// Settings implements app.Store.
+func (s ParticipationStore) Settings(ctx context.Context) (app.Settings, error) {
+	r, err := s.q().Settings(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return app.DefaultSettings, nil
+	}
+	if err != nil {
+		return app.Settings{}, err
+	}
+	return app.Settings{JoinMode: participation.JoinMode(r.JoinMode), DisplayName: r.DisplayName, Summary: r.Summary}, nil
+}
+
+// PutSettings implements app.Store.
+func (s ParticipationStore) PutSettings(ctx context.Context, v app.Settings) error {
+	return s.q().PutSettings(ctx, participationgen.PutSettingsParams{JoinMode: string(v.JoinMode), DisplayName: v.DisplayName, Summary: v.Summary})
+}
+
+func record(r participationgen.Participant) app.Record {
+	p := participation.Participant{
+		Host: r.Host, Actor: r.Actor, Inbox: r.Inbox, Method: participation.Method(r.Method), FollowID: r.FollowID,
+		Follow: r.FollowActivity, Approval: participation.Approval(r.Approval), Delivery: participation.Delivery(r.Delivery),
+		AcceptDelivered: r.AcceptDelivered, Version: r.Version,
+	}
+	if r.FollowBackID != "" {
+		p.FollowBack = &participation.FollowBack{ID: r.FollowBackID, State: r.FollowBackState}
+	}
+	return app.Record{Participant: p, Software: app.Software{Name: r.SoftwareName, Version: r.SoftwareVersion},
+		LastResponseError: r.LastResponseError, CreatedAt: r.CreatedAt.UTC()}
+}
+
+func putParams(p participation.Participant) participationgen.PutParticipantParams {
+	v := participationgen.PutParticipantParams{
+		Host: p.Host, Actor: p.Actor, Inbox: p.Inbox, Method: string(p.Method), FollowID: p.FollowID, FollowActivity: p.Follow,
+		Approval: string(p.Approval), Delivery: string(p.Delivery), AcceptDelivered: p.AcceptDelivered, Version: p.Version,
+	}
+	if p.FollowBack != nil {
+		v.FollowBackID, v.FollowBackState = p.FollowBack.ID, p.FollowBack.State
+	}
+	return v
+}
+
+// Participant implements app.Store.
+func (s ParticipationStore) Participant(ctx context.Context, host string) (app.Record, bool, error) {
+	r, err := s.q().Participant(ctx, host)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return app.Record{}, false, nil
+	}
+	if err != nil {
+		return app.Record{}, false, err
+	}
+	return record(r), true, nil
+}
+
+// Participants implements app.Store.
+func (s ParticipationStore) Participants(ctx context.Context, approval participation.Approval) ([]app.Record, error) {
+	rows, err := s.q().Participants(ctx, string(approval))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]app.Record, len(rows))
+	for i, r := range rows {
+		out[i] = record(r)
+	}
+	return out, nil
+}
+
+// Update implements app.Store.
+func (s ParticipationStore) Update(ctx context.Context, host string, delay time.Duration, change app.Change) (participation.Participant, error) {
+	var next participation.Participant
+	err := s.inTx(ctx, func(q *participationgen.Queries) error {
+		var cur *participation.Participant
+		r, err := q.LockParticipant(ctx, host)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			// A new host: two first Follows at once both see none; the second insert updates the first.
+		case err != nil:
+			return err
+		default:
+			p := record(r).Participant
+			cur = &p
+		}
+		var rs []participation.Response
+		next, rs, err = change(cur)
+		if err != nil {
+			return err
+		}
+		if next.Host != host {
+			return fmt.Errorf("postgres: a change of %s returned %s", host, next.Host)
+		}
+		if err := q.PutParticipant(ctx, putParams(next)); err != nil {
+			return err
+		}
+		for _, resp := range rs {
+			if err := q.ReserveResponse(ctx, participationgen.ReserveResponseParams{
+				Host: host, Kind: string(resp.Kind), Version: resp.Version, Inbox: resp.Inbox, Body: resp.Body,
+				DelaySeconds: delay.Seconds(),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return next, err
+}
+
+// Followers implements app.Store.
+func (s ParticipationStore) Followers(ctx context.Context) (int64, error) {
+	return s.q().CountFollowers(ctx)
+}
+
+// Following implements app.Store.
+func (s ParticipationStore) Following(ctx context.Context) (int64, error) {
+	return s.q().CountFollowing(ctx)
+}
+
+// Claim implements app.Store.
+func (s ParticipationStore) Claim(ctx context.Context, lease time.Duration) (app.Reserved, bool, error) {
+	token := rand.Text()
+	r, err := s.q().ClaimResponse(ctx, participationgen.ClaimResponseParams{LeaseSeconds: lease.Seconds(), LeaseToken: token})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return app.Reserved{}, false, nil
+	}
+	if err != nil {
+		return app.Reserved{}, false, err
+	}
+	return app.Reserved{ID: r.ID, Host: r.Host, Token: token, Attempts: int(r.Attempts), Created: r.CreatedAt.UTC(),
+		Response: participation.Response{Kind: participation.Kind(r.Kind), Version: r.Version, Inbox: r.Inbox, Body: r.Body}}, true, nil
+}
+
+// Complete implements app.Store.
+func (s ParticipationStore) Complete(ctx context.Context, r app.Reserved, delivered bool, lastError string) error {
+	return s.inTx(ctx, func(q *participationgen.Queries) error {
+		row, err := q.LockParticipant(ctx, r.Host)
+		gone := errors.Is(err, pgx.ErrNoRows)
+		if err != nil && !gone {
+			return err
+		}
+		n, err := q.DeleteResponse(ctx, participationgen.DeleteResponseParams{ID: r.ID, LeaseToken: r.Token})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return app.ErrLeaseLost
+		}
+		if gone {
+			return nil
+		}
+		if delivered {
+			if err := q.PutParticipant(ctx, putParams(participation.Delivered(record(row).Participant, r.Response))); err != nil {
+				return err
+			}
+		}
+		return q.SetLastResponseError(ctx, participationgen.SetLastResponseErrorParams{Host: r.Host, LastResponseError: lastError})
+	})
+}
+
+// Retry implements app.Store.
+func (s ParticipationStore) Retry(ctx context.Context, r app.Reserved, delay time.Duration, lastError string) error {
+	n, err := s.q().RetryResponse(ctx, participationgen.RetryResponseParams{ID: r.ID, LeaseToken: r.Token, DelaySeconds: delay.Seconds(), LastError: lastError})
+	if err == nil && n == 0 {
+		return app.ErrLeaseLost
+	}
+	return err
+}
+
+// SoftwareDue implements app.Store.
+func (s ParticipationStore) SoftwareDue(ctx context.Context, interval time.Duration, limit int) ([]string, error) {
+	return s.q().SoftwareDue(ctx, participationgen.SoftwareDueParams{IntervalSeconds: interval.Seconds(), MaxRows: int32(min(limit, 1<<20))}) //nolint:gosec // G115: bounded
+}
+
+// SetSoftware implements app.Store.
+func (s ParticipationStore) SetSoftware(ctx context.Context, host string, sw app.Software) error {
+	return s.q().SetSoftware(ctx, participationgen.SetSoftwareParams{Host: host, SoftwareName: sw.Name, SoftwareVersion: sw.Version})
+}
+
+// Blocks implements app.Store.
+func (s ParticipationStore) Blocks(ctx context.Context) ([]string, error) { return s.q().Blocks(ctx) }
+
+// AddBlock implements app.Store.
+func (s ParticipationStore) AddBlock(ctx context.Context, domain, reason string) error {
+	return s.q().AddBlock(ctx, participationgen.AddBlockParams{Domain: domain, Reason: reason})
+}
+
+// RemoveBlock implements app.Store.
+func (s ParticipationStore) RemoveBlock(ctx context.Context, domain string) (bool, error) {
+	n, err := s.q().RemoveBlock(ctx, domain)
+	return n > 0, err
+}

@@ -10,6 +10,17 @@ import (
 	"time"
 )
 
+const peerScheme = `-- name: PeerScheme :one
+SELECT scheme FROM peer_schemes WHERE host = $1
+`
+
+func (q *Queries) PeerScheme(ctx context.Context, host string) (string, error) {
+	row := q.db.QueryRow(ctx, peerScheme, host)
+	var scheme string
+	err := row.Scan(&scheme)
+	return scheme, err
+}
+
 const putRemoteKey = `-- name: PutRemoteKey :exec
 INSERT INTO remote_keys (key_id, owner, host, format, material, fetched_at)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -62,6 +73,21 @@ func (q *Queries) RemoteKey(ctx context.Context, keyID string) (RemoteKeyRow, er
 		&i.FetchedAt,
 	)
 	return i, err
+}
+
+const setPeerScheme = `-- name: SetPeerScheme :exec
+INSERT INTO peer_schemes (host, scheme, updated_at) VALUES ($1, $2, now())
+ON CONFLICT (host) DO UPDATE SET scheme = excluded.scheme, updated_at = excluded.updated_at
+`
+
+type SetPeerSchemeParams struct {
+	Host   string
+	Scheme string
+}
+
+func (q *Queries) SetPeerScheme(ctx context.Context, arg SetPeerSchemeParams) error {
+	_, err := q.db.Exec(ctx, setPeerScheme, arg.Host, arg.Scheme)
+	return err
 }
 
 const touchRemoteKey = `-- name: TouchRemoteKey :exec

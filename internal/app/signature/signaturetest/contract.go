@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mycroblog/relay/internal/app/outbound"
 	app "github.com/mycroblog/relay/internal/app/signature"
 	"github.com/mycroblog/relay/internal/domain/signature"
 )
@@ -48,5 +49,24 @@ func Store(t *testing.T, s app.Store) {
 	}
 	if got, _, _ := s.RemoteKey(ctx, k3.ID); !got.FetchedAt.Equal(at) || got.FetchedAt.Location() != time.UTC {
 		t.Errorf("the time: %v", got.FetchedAt)
+	}
+}
+
+// Schemes checks the memory of the forms of signature, on an empty store.
+func Schemes(t *testing.T, s outbound.Schemes) {
+	ctx := t.Context()
+	if v, err := s.Scheme(ctx, "a.example"); err != nil || v != signature.Cavage {
+		t.Fatalf("an unknown host: %v %v", v, err)
+	}
+	for _, v := range []signature.Scheme{signature.RFC9421, signature.Cavage, signature.RFC9421} {
+		if err := s.Remember(ctx, "a.example", v); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Scheme(ctx, "a.example"); err != nil || got != v {
+			t.Fatalf("%v %v, want %v", got, err, v)
+		}
+	}
+	if v, _ := s.Scheme(ctx, "b.example"); v != signature.Cavage {
+		t.Errorf("another host: %v", v)
 	}
 }

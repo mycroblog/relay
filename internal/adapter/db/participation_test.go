@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package db_test
+
+import (
+	"testing"
+
+	"github.com/mycroblog/relay/internal/adapter/db/dbtest"
+	"github.com/mycroblog/relay/internal/app/participation/participationtest"
+)
+
+func TestParticipationStore(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		t.Parallel()
+		d := dbtest.SQLite(t)
+		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
+			t.Fatal(err)
+		}
+		participationtest.Store(t, d.Participation())
+	})
+	t.Run("postgres", func(t *testing.T) {
+		t.Parallel()
+		d := dbtest.Postgres(t)
+		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
+			t.Fatal(err)
+		}
+		participationtest.Store(t, d.Participation())
+	})
+}
