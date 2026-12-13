@@ -2,8 +2,10 @@
 # Start or remove the servers of the interoperability tests (README.md).
 #
 #   ./stack.sh up     start every server and create the accounts; writes .state/env.json for the tests
-#   ./stack.sh logs   write every container's log to .state/logs
-#   ./stack.sh down   remove the containers, the volumes, and .state
+#   ./stack.sh live       build the relay and run it as live.test, open to every server
+#   ./stack.sh live-stop  stop it; its database stays until down
+#   ./stack.sh logs       write every container's log to .state/logs
+#   ./stack.sh down       remove the containers, the volumes, and .state
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -36,7 +38,7 @@ make_certs() {
 	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=relay.test" \
 		-keyout "$certs/server.key" -out "$certs/server.csr" 2>/dev/null
 	printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' \
-		'subjectAltName=DNS:mastodon.test,DNS:open.test,DNS:misskey.test,DNS:gts.test,DNS:akkoma.test,DNS:my.test,DNS:relay.test,DNS:rotate.test,DNS:samekey.test' \
+		'subjectAltName=DNS:mastodon.test,DNS:open.test,DNS:misskey.test,DNS:gts.test,DNS:akkoma.test,DNS:my.test,DNS:relay.test,DNS:rotate.test,DNS:samekey.test,DNS:live.test' \
 		>"$certs/ext"
 	openssl x509 -req -in "$certs/server.csr" -CA "$certs/ca.pem" -CAkey "$certs/ca.key" -CAcreateserial -days 30 \
 		-extfile "$certs/ext" -out "$certs/server.pem" 2>/dev/null
@@ -126,17 +128,45 @@ up() {
 	say "ready: go test -tags interop ./test/interop/..."
 }
 
+live_name=relay-interop-live
+
+# live builds the relay and runs it in a container on the stack's network as live.test, with its database in the
+# stack's Postgres and its key in .state/live. Every server may join without approval.
+live() {
+	[[ -f "$state/env.json" ]] || die "the stack is not up: $0 up"
+	docker rm -f "$live_name" >/dev/null 2>&1 || true
+	mkdir -p "$state/live"
+	[[ -f "$state/live/key.pem" ]] || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$state/live/key.pem" 2>/dev/null
+	chmod 644 "$state/live/key.pem"
+	(cd "$here/../.." && CGO_ENABLED=0 go build -o "$state/live/relay" ./cmd/relay)
+	local image
+	image="$(docker inspect relay-interop-db-1 --format '{{.Config.Image}}')"
+	local run=(docker run --user "$(id -u):$(id -g)" --network relay-interop_fed
+		-e RELAY_HOST=live.test -e RELAY_DATABASE=postgres -e RELAY_DATABASE_URL=postgres://relay:relay@db:5432/relay
+		-e RELAY_KEY_FILE=/live/key.pem -e RELAY_LISTEN=:8080 -e RELAY_ALLOW_PRIVATE_NETWORKS=true -e SSL_CERT_FILE=/certs/ca.pem
+		-e RELAY_LOG_LEVEL="${RELAY_LOG_LEVEL:-info}"
+		-v "$state/live:/live:ro" -v "$state/certs/ca.pem:/certs/ca.pem:ro" --entrypoint /live/relay)
+	"${run[@]}" --rm "$image" schema apply
+	compose exec -T db psql -v ON_ERROR_STOP=1 -q -U relay -d relay \
+		-c "INSERT INTO participation_settings (id, join_mode) VALUES (1, 'open') ON CONFLICT (id) DO UPDATE SET join_mode = 'open'"
+	"${run[@]}" -d --name "$live_name" --network-alias live "$image" serve >/dev/null
+	say "live.test runs as the container $live_name: docker logs -f $live_name"
+}
+
 load_secrets
 case "${1:-}" in
 up) up ;;
+live) live ;;
+live-stop) docker rm -f "$live_name" >/dev/null ;;
 logs)
 	mkdir -p "$state/logs"
 	for s in $(compose config --services); do compose logs --no-color --timestamps "$s" >"$state/logs/$s.log" 2>&1; done
 	say "wrote $state/logs"
 	;;
 down)
+	docker rm -f "$live_name" >/dev/null 2>&1 || true
 	compose down -v --remove-orphans
 	rm -rf "$state"
 	;;
-*) die "usage: $0 up | logs | down" ;;
+*) die "usage: $0 up | live | live-stop | logs | down" ;;
 esac

@@ -43,3 +43,9 @@ https://relay.test, https://rotate.test, https://samekey.test {
 	import site
 	reverse_proxy probe:18680
 }
+
+# The relay itself, in a container on the network with the alias `live` (see ../README.md).
+https://live.test {
+	import site
+	reverse_proxy live:8080
+}

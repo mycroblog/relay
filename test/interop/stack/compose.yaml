@@ -3,7 +3,8 @@
 #
 # The proxy holds every server's host name on the network, terminates TLS with a certificate of the private CA,
 # and forwards by host name. relay.test, rotate.test and samekey.test are the probe relay, which runs inside `go test` on the
-# host; the proxy reaches it as `probe`, the host's address.
+# host; the proxy reaches it as `probe`, the host's address. live.test is the relay itself, run by hand in a container on
+# the network under the alias `live` (see ../README.md).
 #
 # Every third-party image is pinned by digest. mastodon is the image of the v4.7.3 release itself: the tag was
 # rebuilt three weeks later and now names another digest.
@@ -58,7 +59,7 @@ services:
     extra_hosts: ["probe:host-gateway"]
     networks:
       fed:
-        aliases: [mastodon.test, open.test, misskey.test, gts.test, akkoma.test, my.test, relay.test, rotate.test, samekey.test]
+        aliases: [mastodon.test, open.test, misskey.test, gts.test, akkoma.test, my.test, relay.test, rotate.test, samekey.test, live.test]
 
   db:
     image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58

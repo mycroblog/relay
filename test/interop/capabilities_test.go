@@ -64,3 +64,10 @@ var refetchers = []string{"my", "gotosocial"}
 
 // takesDelayedEdit tells whether the receiver takes Mastodon's edit forwarded after mastodonCache.
 func takesDelayedEdit(to string) bool { return to == "my" || to == "gotosocial" }
+
+// relayedEdit tells whether the receiver takes the sender's edit through the relay itself, by the table of
+// ADR-0007 §5: Misskey takes no edit, Akkoma refuses forwarded originals and sends the relay none, and the
+// Mastodons and Misskey drop GoToSocial's edits, which it does not sign.
+func relayedEdit(from, to string) bool {
+	return to != "misskey" && to != "akkoma" && from != "akkoma" && (from != "gotosocial" || !isMastodon(to))
+}

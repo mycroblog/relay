@@ -13,6 +13,7 @@
 | `akkoma.test` | Akkoma 3.20.0 | 公開のイメージがないので、リリースの zip から作る |
 | `my.test` | `my` 0.3.2 | |
 | `relay.test`, `rotate.test`, `samekey.test` | `probe/` | 試験のプロセスの中で動く検証用リレー |
+| `live.test` | このリレー | `stack.sh live` で作るコンテナ。DB は試験環境の Postgres の `relay` |
 
 - `stack/` が Docker Compose の定義。Caddy が私設 CA の証明書で TLS を終端し、ホスト名で振り分ける。検証用リレーへは `host-gateway` を通ってホストの `127.0.0.1:18680` に届く。
 - サードパーティのイメージはダイジェストで固定する。Mastodon の `v4.7.3` タグはリリースの後に作り直されたため、リリースのときのダイジェストを使う。
@@ -25,6 +26,8 @@
 ```sh
 test/interop/stack.sh up       # 3 分ほど。test/interop/.state に証明書・秘密・トークンを置く
 go test -tags interop -count=1 -timeout 40m ./test/interop/
+test/interop/stack.sh live     # このリレーを作り直して live.test として動かす（TestLive が使う）
+test/interop/stack.sh live-stop
 test/interop/stack.sh logs     # 各コンテナのログを .state/logs に書く
 test/interop/stack.sh down     # コンテナ、ボリューム、.state を消す
 ```
@@ -34,5 +37,6 @@ test/interop/stack.sh down     # コンテナ、ボリューム、.state を消�
 - 検証用リレーの鍵と参加の記録は `.state/<host>.json` に残す。相手は鍵を覚え、`Follow` を 1 度しか送らないので、2 回目以降の実行でも同じものを使う。
 - `TestKeyChangeSameID` は Misskey に古い鍵を 12 時間覚えさせる。もう一度試すには環境を作り直す。
 - 試験の外で `.state` の参加の記録と相手の DB が食い違ったら、環境を作り直す。
+- `TestLive` は、すべてのサーバーを `live.test` に参加させ、各サーバーの公開投稿とその編集が、ほかのすべてのサーバーに届くかを見る。`live.test` が動いていなければ飛ばす。参加は承認なしにしてある（段階 7 の管理の操作ができるまで、`stack.sh live` が DB に直接書く）。
 - `INTEROP_LISTEN` は検証用リレーが待ち受けるアドレス（既定は `127.0.0.1:18680`）を変える。
 - `INTEROP_CAPTURE` にディレクトリを渡すと、検証用リレーの inbox に届いた本文を、届いた順・送り手・種類の名前で 1 件ずつそこに書く。受付の試験に使う実物のアクティビティは、こうして集めた。
