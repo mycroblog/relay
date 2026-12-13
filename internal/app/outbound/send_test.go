@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,5 +60,39 @@ func TestPostFallsBackAndRemembers(t *testing.T) {
 	}
 	if v, _ := schemes.Scheme(t.Context(), "peer.example"); v != signature.Cavage {
 		t.Errorf("%v", v)
+	}
+}
+
+// keyed takes only what is signed with one key.
+type keyed struct {
+	key  string
+	seen []string
+}
+
+func (k *keyed) Do(_ context.Context, r outbound.Request) (*outbound.Response, error) {
+	sig := r.Header.Get("Signature")
+	k.seen = append(k.seen, sig)
+	if !strings.Contains(sig, k.key) {
+		return &outbound.Response{Status: http.StatusUnauthorized}, nil
+	}
+	return &outbound.Response{Status: http.StatusAccepted}, nil
+}
+
+func TestPostTriesTheOtherKey(t *testing.T) {
+	k, _ := rsa.GenerateKey(rand.Reader, 2048)
+	old := signature.Signer{KeyID: "https://relay.example/actor#key-old", Key: k}
+	cur := signature.Signer{KeyID: "https://relay.example/actor#key-new", Key: k}
+	in := &keyed{key: "key-new"}
+	s := &outbound.Sender{Client: in, Schemes: &outbound.MemorySchemes{}, Now: time.Now,
+		Key:   func(string) signature.Signer { return old },
+		Other: func(string) (signature.Signer, bool) { return cur, true }}
+	res, err := s.Post(t.Context(), "https://peer.example/inbox", []byte(`{}`))
+	if err != nil || res.Status != http.StatusAccepted || len(in.seen) != 3 {
+		t.Fatalf("%v %+v %d", err, res, len(in.seen))
+	}
+	// Without another key, the refusal stands.
+	s.Other = func(string) (signature.Signer, bool) { return signature.Signer{}, false }
+	if res, err := s.Post(t.Context(), "https://peer.example/inbox", []byte(`{}`)); err != nil || res.Status != http.StatusUnauthorized {
+		t.Fatalf("%v %+v", err, res)
 	}
 }

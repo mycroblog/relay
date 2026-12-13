@@ -19,7 +19,10 @@ const ContentType = "application/activity+json"
 type Sender struct {
 	Client Client
 	// Key is the relay's key to sign with for the host: during a change of keys, it differs per host (ADR-0005 §5).
-	Key     func(host string) signature.Signer
+	Key func(host string) signature.Signer
+	// Other is the relay's other key for the host while it changes keys: a host that answers 401 is tried with it
+	// (ADR-0005 §5). Nil, or false, when there is none.
+	Other   func(host string) (signature.Signer, bool)
 	Schemes Schemes
 	Now     func() time.Time
 }
@@ -31,12 +34,27 @@ func (s *Sender) Post(ctx context.Context, inbox string, body []byte) (*Response
 		return nil, fmt.Errorf("%w: %w", ErrForbidden, err)
 	}
 	host := u.Hostname()
-	return signedWithFallback(ctx, s.Schemes, host, func(scheme signature.Scheme) (*Response, error) {
-		h, err := signature.Sign(signature.Outgoing{Method: http.MethodPost, URL: u, Body: body, Now: s.Now()}, s.Key(host), scheme)
+	post := func(key signature.Signer, scheme signature.Scheme) (*Response, error) {
+		h, err := signature.Sign(signature.Outgoing{Method: http.MethodPost, URL: u, Body: body, Now: s.Now()}, key, scheme)
 		if err != nil {
 			return nil, err
 		}
 		h.Set("Content-Type", ContentType)
 		return s.Client.Do(ctx, Request{Purpose: Deliver, Method: http.MethodPost, URL: u, Header: h, Body: body})
+	}
+	res, err := signedWithFallback(ctx, s.Schemes, host, func(scheme signature.Scheme) (*Response, error) {
+		return post(s.Key(host), scheme)
 	})
+	if err != nil || res.Status != http.StatusUnauthorized || s.Other == nil {
+		return res, err
+	}
+	other, ok := s.Other(host)
+	if !ok {
+		return res, nil
+	}
+	scheme, err := s.Schemes.Scheme(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	return post(other, scheme)
 }

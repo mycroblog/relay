@@ -41,16 +41,17 @@ type stores struct {
 	intake        intake.Store
 	log           recordlog.Log
 	delivery      delivery.Store
+	rotation      appsig.RotationStore
 }
 
 func storesOf(db Database) (stores, error) {
 	switch d := db.(type) {
 	case pg:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation()}, nil
 	case *sqlite.DB:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation()}, nil
 	}
 	return stores{}, fmt.Errorf("process: a database of type %T", db)
 }
@@ -67,6 +68,7 @@ type modules struct {
 	worker    *delivery.Worker
 	reserver  *delivery.Reserver
 	patrol    *delivery.Patrol
+	rotation  *appsig.Rotation
 }
 
 func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.RelayKeys) (*modules, error) {
@@ -82,8 +84,10 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 	var mu sync.RWMutex
 	currentKeys := func() signature.RelayKeys { mu.RLock(); defer mu.RUnlock(); return keys }
 	fetcher := &outbound.Fetcher{Client: client, Key: func() signature.Signer { return currentKeys().Current() }, Schemes: s.schemes, Now: now}
-	// The key per host changes while the relay changes keys (ADR-0005 §5); until then, the current one.
-	sender := &outbound.Sender{Client: client, Key: func(string) signature.Signer { return currentKeys().Current() }, Schemes: s.schemes, Now: now}
+	// The key per host changes while the relay changes keys (ADR-0005 §5).
+	rotation := &appsig.Rotation{Store: s.rotation, Keys: currentKeys, Host: cfg.Host, Logger: log}
+	sender := &outbound.Sender{Client: client, Key: rotation.Key, Other: rotation.Other, Schemes: s.schemes, Now: now}
+	rotation.Post = sender
 
 	// Wake-ups within the process: the relay runs as one process until phase 8 brings the others (ADR-0002 §7).
 	bell := &wakeadapter.Memory{}
@@ -112,6 +116,7 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		},
 		Wake: func() { bell.Wake(wake.Records) },
 	}
+	rotation.Actor = handler.ActorDocument
 	directory := &delivery.Directory{Load: targets(s.participation)}
 	deliveryMetrics, err := delivery.NewMetrics()
 	if err != nil {
@@ -139,7 +144,20 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		reserver:  &delivery.Reserver{Worker: worker},
 		patrol: &delivery.Patrol{Store: s.delivery, Log: s.log, Targets: directory.Targets,
 			Retention: handler.Intake.Retention, Logger: log},
+		rotation: rotation,
 	}, nil
+}
+
+// inboxes returns the participants that take the delivery, with their inboxes: those a change of keys tells.
+func inboxes(store participation.Store) func(context.Context) (map[string]string, error) {
+	return func(ctx context.Context) (map[string]string, error) {
+		recs, err := store.Participants(ctx, domain.Accepted)
+		out := make(map[string]string, len(recs))
+		for _, r := range recs {
+			out[r.Host] = r.Inbox
+		}
+		return out, err
+	}
 }
 
 // targets reads the participants as the delivery sees them: what each takes from the software it runs (ADR-0007

@@ -17,8 +17,9 @@ import (
 
 // The pace of the delivery. Provisional until phase 9 (project/plan/implementation.md).
 const (
-	// SendTimeout bounds one send: the client's time limit, twice for the other scheme of signatures.
-	SendTimeout = 70 * time.Second
+	// SendTimeout bounds one send: the client's time limit, again for the other scheme of signatures, and again for
+	// the other key while the relay changes keys.
+	SendTimeout = 100 * time.Second
 	// Margin is kept between the end of a send and the end of the lease (ADR-0004 §2).
 	Margin = 10 * time.Second
 	// LeaseHold is how long a lease lasts from its last commit.

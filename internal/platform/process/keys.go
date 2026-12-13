@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/mycroblog/relay/internal/adapter/keysource"
+	appsig "github.com/mycroblog/relay/internal/app/signature"
 	"github.com/mycroblog/relay/internal/domain/signature"
 	"github.com/mycroblog/relay/internal/platform/config"
 )
@@ -38,4 +40,31 @@ func LoadKeys(_ context.Context, cfg *config.Config) (signature.RelayKeys, error
 		return signature.RelayKeys{}, fmt.Errorf("%w: %w", ErrNoKey, err)
 	}
 	return signature.NewRelayKeys(cfg.ActorURI(), keys)
+}
+
+// EndRotation ends a change of the relay's key: every participant is signed for with the key in use from now, and
+// the older keys may leave the key source (ADR-0005 §5).
+func EndRotation(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
+	db, err := OpenDatabase(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.CheckSchema(ctx); err != nil {
+		return err
+	}
+	keys, err := LoadKeys(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	s, err := storesOf(db)
+	if err != nil {
+		return err
+	}
+	r := &appsig.Rotation{Store: s.rotation, Keys: func() signature.RelayKeys { return keys }, Logger: log}
+	if err := r.End(ctx); err != nil {
+		return err
+	}
+	log.InfoContext(ctx, "the change of keys ended", "key", keys.Current().KeyID)
+	return nil
 }

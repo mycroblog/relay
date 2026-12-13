@@ -10,6 +10,102 @@ import (
 	"time"
 )
 
+const addSwitch = `-- name: AddSwitch :exec
+INSERT INTO relay_key_switches (host, inbox) VALUES ($1, $2) ON CONFLICT (host) DO NOTHING
+`
+
+type AddSwitchParams struct {
+	Host  string
+	Inbox string
+}
+
+func (q *Queries) AddSwitch(ctx context.Context, arg AddSwitchParams) error {
+	_, err := q.db.Exec(ctx, addSwitch, arg.Host, arg.Inbox)
+	return err
+}
+
+const clearSwitches = `-- name: ClearSwitches :exec
+DELETE FROM relay_key_switches
+`
+
+func (q *Queries) ClearSwitches(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearSwitches)
+	return err
+}
+
+const dueSwitches = `-- name: DueSwitches :many
+UPDATE relay_key_switches SET next_at = now() + make_interval(secs => $1::float8), attempts = attempts + CASE WHEN sent THEN 0 ELSE 1 END
+WHERE host IN (SELECT s.host FROM relay_key_switches s WHERE s.next_at <= now() ORDER BY s.next_at LIMIT $2)
+RETURNING host, inbox, sent, attempts
+`
+
+type DueSwitchesParams struct {
+	HoldSeconds float64
+	Max         int32
+}
+
+type DueSwitchesRow struct {
+	Host     string
+	Inbox    string
+	Sent     bool
+	Attempts int32
+}
+
+// Claims the participants whose time has come by putting them off for the hold.
+func (q *Queries) DueSwitches(ctx context.Context, arg DueSwitchesParams) ([]DueSwitchesRow, error) {
+	rows, err := q.db.Query(ctx, dueSwitches, arg.HoldSeconds, arg.Max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DueSwitchesRow{}
+	for rows.Next() {
+		var i DueSwitchesRow
+		if err := rows.Scan(
+			&i.Host,
+			&i.Inbox,
+			&i.Sent,
+			&i.Attempts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const keyState = `-- name: KeyState :many
+SELECT current_key_id, previous_key_id FROM relay_key_state WHERE id = 1
+`
+
+type KeyStateRow struct {
+	CurrentKeyID  string
+	PreviousKeyID string
+}
+
+func (q *Queries) KeyState(ctx context.Context) ([]KeyStateRow, error) {
+	rows, err := q.db.Query(ctx, keyState)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []KeyStateRow{}
+	for rows.Next() {
+		var i KeyStateRow
+		if err := rows.Scan(&i.CurrentKeyID, &i.PreviousKeyID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const peerScheme = `-- name: PeerScheme :one
 SELECT scheme FROM peer_schemes WHERE host = $1
 `
@@ -19,6 +115,46 @@ func (q *Queries) PeerScheme(ctx context.Context, host string) (string, error) {
 	var scheme string
 	err := row.Scan(&scheme)
 	return scheme, err
+}
+
+const pendingSwitches = `-- name: PendingSwitches :many
+SELECT host FROM relay_key_switches ORDER BY host
+`
+
+func (q *Queries) PendingSwitches(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, pendingSwitches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		items = append(items, host)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const putKeyState = `-- name: PutKeyState :exec
+INSERT INTO relay_key_state (id, current_key_id, previous_key_id) VALUES (1, $1, $2)
+ON CONFLICT (id) DO UPDATE SET current_key_id = excluded.current_key_id, previous_key_id = excluded.previous_key_id,
+  updated_at = now()
+`
+
+type PutKeyStateParams struct {
+	CurrentKeyID  string
+	PreviousKeyID string
+}
+
+func (q *Queries) PutKeyState(ctx context.Context, arg PutKeyStateParams) error {
+	_, err := q.db.Exec(ctx, putKeyState, arg.CurrentKeyID, arg.PreviousKeyID)
+	return err
 }
 
 const putRemoteKey = `-- name: PutRemoteKey :exec
@@ -87,6 +223,44 @@ type SetPeerSchemeParams struct {
 
 func (q *Queries) SetPeerScheme(ctx context.Context, arg SetPeerSchemeParams) error {
 	_, err := q.db.Exec(ctx, setPeerScheme, arg.Host, arg.Scheme)
+	return err
+}
+
+const switchDone = `-- name: SwitchDone :exec
+DELETE FROM relay_key_switches WHERE host = $1
+`
+
+func (q *Queries) SwitchDone(ctx context.Context, host string) error {
+	_, err := q.db.Exec(ctx, switchDone, host)
+	return err
+}
+
+const switchRetry = `-- name: SwitchRetry :exec
+UPDATE relay_key_switches SET next_at = now() + make_interval(secs => $1::float8), reason = $2 WHERE host = $3
+`
+
+type SwitchRetryParams struct {
+	WaitSeconds float64
+	Reason      string
+	Host        string
+}
+
+func (q *Queries) SwitchRetry(ctx context.Context, arg SwitchRetryParams) error {
+	_, err := q.db.Exec(ctx, switchRetry, arg.WaitSeconds, arg.Reason, arg.Host)
+	return err
+}
+
+const switchSent = `-- name: SwitchSent :exec
+UPDATE relay_key_switches SET sent = true, next_at = now() + make_interval(secs => $1::float8), reason = '' WHERE host = $2
+`
+
+type SwitchSentParams struct {
+	WaitSeconds float64
+	Host        string
+}
+
+func (q *Queries) SwitchSent(ctx context.Context, arg SwitchSentParams) error {
+	_, err := q.db.Exec(ctx, switchSent, arg.WaitSeconds, arg.Host)
 	return err
 }
 

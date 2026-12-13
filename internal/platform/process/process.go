@@ -47,6 +47,14 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer m.client.Close()
+	// A new key begins a change of keys; without the one before it, the relay does not start (ADR-0005 §6).
+	s, err := storesOf(db)
+	if err != nil {
+		return err
+	}
+	if err := m.rotation.Start(ctx, inboxes(s.participation)); err != nil {
+		return err
+	}
 
 	p := &Process{cfg: cfg, log: log, db: db}
 	mux := http.NewServeMux()
@@ -79,6 +87,7 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		workers.Go(func() { m.responder.Run(work, m.bell.Woken(wake.Responses)) })
 		workers.Go(func() { m.software.Run(work) })
 		workers.Go(func() { m.patrol.Run(work) })
+		workers.Go(func() { m.rotation.Run(work) })
 		workers.Go(func() {
 			for range m.bell.Told(wake.Participation, work.Done()) {
 				m.directory.Drop()

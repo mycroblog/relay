@@ -4,6 +4,7 @@
 //
 //	relay serve                              run the roles of RELAY_ROLES
 //	relay schema apply [-allow-destructive]  bring the database to this version's schema
+//	relay keys end-rotation                  end a change of the relay's key (ADR-0005 §5)
 //	relay version                            print the version
 //
 // The settings come from the environment; see internal/platform/config.
@@ -37,6 +38,7 @@ func main() {
 const usage = `usage:
   relay serve
   relay schema apply [-allow-destructive]
+  relay keys end-rotation
   relay version`
 
 func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) error {
@@ -62,6 +64,15 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		}
 		defer func() { _ = tel.Shutdown(context.WithoutCancel(ctx)) }()
 		return process.Serve(ctx, cfg, log)
+	case "keys":
+		if len(args) != 2 || args[1] != "end-rotation" {
+			return errors.New(usage)
+		}
+		cfg, err := config.Load(environ)
+		if err != nil {
+			return err
+		}
+		return process.EndRotation(ctx, cfg, observe.Logger(stderr, cfg.LogLevel))
 	case "schema":
 		fs := flag.NewFlagSet("schema apply", flag.ContinueOnError)
 		fs.SetOutput(stderr)

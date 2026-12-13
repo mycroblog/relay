@@ -5,6 +5,7 @@
 package activitypub
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -30,23 +31,32 @@ func (h *Handler) Actor() string { return h.url("/actor") }
 func (h *Handler) Inbox() string { return h.url("/inbox") }
 
 func (h *Handler) actor(w http.ResponseWriter, r *http.Request) {
-	s, err := h.Participation.Store.Settings(r.Context())
+	doc, err := h.ActorDocument(r.Context())
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
+	writeJSON(w, activityJSON, doc)
+}
+
+// ActorDocument is the relay's actor as it is served, with the key in use: the only one it publishes
+// (ADR-0005 §5).
+func (h *Handler) ActorDocument(ctx context.Context) (map[string]any, error) {
+	s, err := h.Participation.Store.Settings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	k := h.Keys().Current()
 	pem, err := signature.PublicKeyPEM(&k.Key.PublicKey)
 	if err != nil {
-		h.fail(w, r, err)
-		return
+		return nil, err
 	}
 	name := s.DisplayName
 	if name == "" {
 		name = h.Host
 	}
 	a := h.Actor()
-	writeJSON(w, activityJSON, map[string]any{
+	return map[string]any{
 		"@context":          []string{"https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"},
 		"id":                a,
 		"type":              "Application",
@@ -60,7 +70,7 @@ func (h *Handler) actor(w http.ResponseWriter, r *http.Request) {
 		"following":         h.url("/following"),
 		"endpoints":         map[string]string{"sharedInbox": h.Inbox()},
 		"publicKey":         map[string]string{"id": k.KeyID, "owner": a, "publicKeyPem": pem},
-	})
+	}, nil
 }
 
 // collection answers the followers, following and outbox: their size only (ADR-0006 §1).

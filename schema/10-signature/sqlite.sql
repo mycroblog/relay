@@ -20,3 +20,22 @@ CREATE TABLE peer_schemes (
   scheme TEXT NOT NULL CHECK (scheme IN ('draft-cavage', 'rfc9421')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ) STRICT;
+
+-- The relay's own key: the one in use when it last started, and the one it changes from while a change goes on
+-- (ADR-0005 §5).
+CREATE TABLE relay_key_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  current_key_id TEXT NOT NULL,
+  previous_key_id TEXT NOT NULL DEFAULT '', -- empty: no change goes on
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;
+
+-- The participants still on the old key while the relay changes keys.
+CREATE TABLE relay_key_switches (
+  host TEXT PRIMARY KEY,
+  inbox TEXT NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0, -- the Update with the new key reached it
+  next_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), -- when to send the Update, or to switch once it was sent
+  attempts INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT ''
+) STRICT;
