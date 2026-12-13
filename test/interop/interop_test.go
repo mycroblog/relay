@@ -95,6 +95,11 @@ func setup(ctx context.Context) error {
 		e.relays[host] = probe.New(host, e.client, k)
 	}
 	e.relay = e.relays[relayHost]
+	if dir := os.Getenv("INTEROP_CAPTURE"); dir != "" {
+		for _, r := range e.relays {
+			r.Capture(dir)
+		}
+	}
 	addr := os.Getenv("INTEROP_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:18680"

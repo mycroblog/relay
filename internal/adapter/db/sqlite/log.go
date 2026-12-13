@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package sqlite
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/mycroblog/relay/internal/adapter/db/sqlite/loggen"
+	"github.com/mycroblog/relay/internal/app/recordlog"
+	"github.com/mycroblog/relay/internal/domain/kernel"
+)
+
+// Log is the log in the database (ADR-0002 §4). SQLite has one writer, so positions commit in order.
+type Log struct{ db *DB }
+
+var _ recordlog.Log = Log{}
+
+// Log returns the log in the database.
+func (d *DB) Log() Log { return Log{d} }
+
+func (l Log) q() *loggen.Queries { return loggen.New(l.db.Read) }
+
+// Append implements recordlog.Log.
+func (l Log) Append(ctx context.Context, records []kernel.Record) ([]kernel.Record, error) {
+	out := slices.Clone(records)
+	tx, err := l.db.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	q := loggen.New(tx)
+	err = func() error {
+		count, bytes := map[int]int64{}, map[int]int64{}
+		var order []int
+		for _, r := range out {
+			if count[r.Partition] == 0 {
+				order = append(order, r.Partition)
+			}
+			count[r.Partition]++
+			bytes[r.Partition] += r.Size()
+		}
+		next := map[int]int64{}
+		for _, p := range order {
+			last, err := q.AdvancePartition(ctx, loggen.AdvancePartitionParams{Partition: int64(p), Count: count[p], Bytes: bytes[p]})
+			if err != nil {
+				return err
+			}
+			next[p] = last - count[p]
+		}
+		for i := range out {
+			r := &out[i]
+			next[r.Partition]++
+			r.Position = next[r.Partition]
+			at, err := q.InsertRecord(ctx, loggen.InsertRecordParams{
+				Partition: int64(r.Partition), Position: r.Position, ID: r.ID, Kind: string(r.Kind), Activity: r.Activity,
+				Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: string(r.Visibility), Relayed: boolInt(r.Relayed),
+				LdSignature: string(r.Signatures.LD), Proof: string(r.Signatures.Proof), Body: r.Body, Size: r.Size(),
+			})
+			if err != nil {
+				return err
+			}
+			if r.Received, err = parseTime(at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}()
+	if err != nil {
+		return nil, errors.Join(err, tx.Rollback())
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Read implements recordlog.Log.
+func (l Log) Read(ctx context.Context, partition int, after int64, limit int) ([]kernel.Record, error) {
+	rows, err := l.q().ReadRecords(ctx, loggen.ReadRecordsParams{Partition: int64(partition), After: after, Max: int64(limit)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]kernel.Record, len(rows))
+	for i, r := range rows {
+		at, err := parseTime(r.ReceivedAt)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = kernel.Record{
+			ID: r.ID, Partition: int(r.Partition), Position: r.Position, Kind: kernel.Kind(r.Kind), Activity: r.Activity,
+			Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: kernel.Visibility(r.Visibility), Relayed: r.Relayed != 0,
+			Signatures: kernel.Signatures{LD: kernel.Verdict(r.LdSignature), Proof: kernel.Verdict(r.Proof)}, Body: r.Body, Received: at,
+		}
+	}
+	return out, nil
+}
+
+// Tail implements recordlog.Log.
+func (l Log) Tail(ctx context.Context, partition int) (int64, error) {
+	t, err := l.q().Tail(ctx, int64(partition))
+	if err != nil || len(t) == 0 {
+		return 0, err
+	}
+	return t[0], nil
+}
+
+// Trim implements recordlog.Log.
+func (l Log) Trim(ctx context.Context, partition int, through int64) (int, error) {
+	tx, err := l.db.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	q := loggen.New(tx)
+	n, err := func() (int64, error) {
+		r, err := q.TrimmedSize(ctx, loggen.TrimmedSizeParams{Partition: int64(partition), Through: through})
+		if err != nil || r.Records == 0 {
+			return 0, err
+		}
+		if err := q.TrimRecords(ctx, loggen.TrimRecordsParams{Partition: int64(partition), Through: through}); err != nil {
+			return 0, err
+		}
+		return r.Records, q.ShrinkPartition(ctx, loggen.ShrinkPartitionParams{Partition: int64(partition), Bytes: r.Bytes})
+	}()
+	if err != nil {
+		return 0, errors.Join(err, tx.Rollback())
+	}
+	return int(n), tx.Commit()
+}
+
+// Size implements recordlog.Log.
+func (l Log) Size(ctx context.Context) (int64, error) { return l.q().Size(ctx) }

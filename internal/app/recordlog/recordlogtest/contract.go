@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package recordlogtest holds the contract that every log keeps (ADR-0002 §1).
+package recordlogtest
+
+import (
+	"bytes"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mycroblog/relay/internal/app/recordlog"
+	"github.com/mycroblog/relay/internal/domain/kernel"
+)
+
+// Log checks a log that holds nothing.
+func Log(t *testing.T, l recordlog.Log) {
+	t.Run("append and read", func(t *testing.T) { appendRead(t, l) })
+	t.Run("trim", func(t *testing.T) { trim(t, l) })
+	t.Run("concurrent", func(t *testing.T) { concurrent(t, l) })
+}
+
+func record(p int, n int) kernel.Record {
+	return kernel.Record{
+		ID: fmt.Sprintf("0190a000-0000-7000-8000-%012d", n), Partition: p, Kind: kernel.Create,
+		Activity: fmt.Sprintf("https://a.example/activities/%d/%d", p, n), Actor: "https://a.example/users/alice",
+		Object: fmt.Sprintf("https://a.example/notes/%d", n), Sender: "a.example", Visibility: kernel.Unlisted, Relayed: n%2 == 0,
+		Signatures: kernel.Signatures{LD: kernel.Valid, Proof: kernel.Unverifiable},
+		Body:       append([]byte(`{"n":`+fmt.Sprint(n)+`,"bytes":"`), 0xe3, 0x81, 0x82, '"', '}'),
+	}
+}
+
+func same(a, b kernel.Record) bool {
+	return a.ID == b.ID && a.Partition == b.Partition && a.Position == b.Position && a.Kind == b.Kind &&
+		a.Activity == b.Activity && a.Actor == b.Actor && a.Object == b.Object && a.Sender == b.Sender &&
+		a.Visibility == b.Visibility && a.Relayed == b.Relayed && a.Signatures == b.Signatures && bytes.Equal(a.Body, b.Body) &&
+		a.Received.Equal(b.Received)
+}
+
+func appendRead(t *testing.T, l recordlog.Log) {
+	ctx := t.Context()
+	if tail, err := l.Tail(ctx, 1); err != nil || tail != 0 {
+		t.Fatalf("empty tail %d %v", tail, err)
+	}
+	if size, err := l.Size(ctx); err != nil || size != 0 {
+		t.Fatalf("empty size %d %v", size, err)
+	}
+	before := time.Now().Add(-time.Minute)
+	in := []kernel.Record{record(1, 1), record(2, 2), record(1, 3), record(1, 4)}
+	out, err := l.Append(ctx, in)
+	if err != nil || len(out) != len(in) {
+		t.Fatal(out, err)
+	}
+	want := map[int][]int64{1: {1, 2, 3}, 2: {1}}
+	got := map[int][]int64{}
+	var size int64
+	for i, r := range out {
+		got[r.Partition] = append(got[r.Partition], r.Position)
+		if r.ID != in[i].ID || r.Received.Before(before) || r.Received.After(time.Now().Add(time.Minute)) {
+			t.Fatalf("%d: %+v", i, r)
+		}
+		size += r.Size()
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("positions %v, want %v", got, want)
+	}
+	read, err := l.Read(ctx, 1, 0, 10)
+	if err != nil || len(read) != 3 {
+		t.Fatal(read, err)
+	}
+	for i, r := range read {
+		if !same(r, []kernel.Record{out[0], out[2], out[3]}[i]) {
+			t.Fatalf("read %d:\n%+v\n%+v", i, r, out[i])
+		}
+	}
+	if read, err := l.Read(ctx, 1, 1, 1); err != nil || len(read) != 1 || read[0].Position != 2 {
+		t.Fatal(read, err)
+	}
+	if read, err := l.Read(ctx, 1, 3, 10); err != nil || len(read) != 0 {
+		t.Fatal(read, err)
+	}
+	if tail, err := l.Tail(ctx, 1); err != nil || tail != 3 {
+		t.Fatal(tail, err)
+	}
+	if s, err := l.Size(ctx); err != nil || s != size {
+		t.Fatalf("size %d %v, want %d", s, err, size)
+	}
+	out, err = l.Append(ctx, []kernel.Record{record(1, 5)})
+	if err != nil || out[0].Position != 4 {
+		t.Fatal(out, err)
+	}
+}
+
+func trim(t *testing.T, l recordlog.Log) {
+	ctx := t.Context()
+	p := 3
+	var recs []kernel.Record
+	for i := range 5 {
+		recs = append(recs, record(p, 100+i))
+	}
+	out, err := l.Append(ctx, recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := l.Size(ctx)
+	n, err := l.Trim(ctx, p, 3)
+	if err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+	read, err := l.Read(ctx, p, 0, 10)
+	if err != nil || len(read) != 2 || read[0].Position != 4 {
+		t.Fatal(read, err)
+	}
+	after, _ := l.Size(ctx)
+	if before-after != out[0].Size()+out[1].Size()+out[2].Size() {
+		t.Fatalf("size %d then %d", before, after)
+	}
+	if n, err := l.Trim(ctx, p, 3); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if tail, err := l.Tail(ctx, p); err != nil || tail != 5 {
+		t.Fatal(tail, err)
+	}
+	if out, err := l.Append(ctx, []kernel.Record{record(p, 200)}); err != nil || out[0].Position != 6 {
+		t.Fatal(out, err)
+	}
+}
+
+// concurrent appends from many callers, while a reader checks that what it reads never has a gap: a position that
+// is read was not preceded by one that appears later (ADR-0002 §1.2).
+func concurrent(t *testing.T, l recordlog.Log) {
+	ctx := t.Context()
+	p := 4
+	const writers, each = 8, 10
+	done := make(chan struct{})
+	var readErr error
+	var rw sync.WaitGroup
+	rw.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			read, err := l.Read(ctx, p, 0, writers*each+1)
+			if err != nil {
+				readErr = err
+				return
+			}
+			for i, r := range read {
+				if r.Position != int64(i+1) {
+					readErr = fmt.Errorf("read position %d at %d", r.Position, i)
+					return
+				}
+			}
+		}
+	})
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Go(func() {
+			for i := range each {
+				if _, err := l.Append(ctx, []kernel.Record{record(p, 1000+w*each+i)}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(done)
+	rw.Wait()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	read, err := l.Read(ctx, p, 0, writers*each+1)
+	if err != nil || len(read) != writers*each {
+		t.Fatal(len(read), err)
+	}
+	seen := map[string]bool{}
+	for i, r := range read {
+		if r.Position != int64(i+1) || seen[r.ID] {
+			t.Fatalf("%d: %d %s", i, r.Position, r.ID)
+		}
+		seen[r.ID] = true
+	}
+}

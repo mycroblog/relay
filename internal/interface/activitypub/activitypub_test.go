@@ -20,9 +20,12 @@ import (
 
 	"github.com/mycroblog/relay/internal/adapter/db/dbtest"
 	"github.com/mycroblog/relay/internal/adapter/limits"
+	"github.com/mycroblog/relay/internal/app/intake"
 	"github.com/mycroblog/relay/internal/app/outbound"
 	"github.com/mycroblog/relay/internal/app/participation"
+	"github.com/mycroblog/relay/internal/app/recordlog"
 	appsig "github.com/mycroblog/relay/internal/app/signature"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	domain "github.com/mycroblog/relay/internal/domain/participation"
 	"github.com/mycroblog/relay/internal/domain/signature"
 	"github.com/mycroblog/relay/internal/interface/activitypub"
@@ -90,6 +93,7 @@ func (p *posted) Post(_ context.Context, inbox string, body []byte) (*outbound.R
 }
 
 type fixture struct {
+	log    recordlog.Log
 	srv    *httptest.Server
 	h      *activitypub.Handler
 	store  participation.Store
@@ -114,19 +118,26 @@ func setup(t *testing.T) *fixture {
 		return fmt.Sprintf("https://relay.example/activities/%d", n)
 	}}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	verify := &appsig.Keys{Store: db.Signature(), Fetch: w, Now: time.Now}
 	h := &activitypub.Handler{
 		Host: "relay.example", Version: "test", Keys: func() signature.RelayKeys { return keys }, Participation: svc,
-		Verify: &appsig.Keys{Store: db.Signature(), Fetch: w, Now: time.Now}, Limits: &limits.Memory{}, Log: log,
+		Verify: verify, Limits: &limits.Memory{}, Log: log,
+	}
+	h.Intake = &intake.Service{
+		Store: db.Intake(), Log: db.Log(), Logger: log, Blocked: svc.Blocked,
+		Authors: func(ctx context.Context, body []byte, host string) kernel.Signatures {
+			return verify.VerifyAuthor(ctx, body, h.Permit(host)).Signatures()
+		},
 	}
 	mux := http.NewServeMux()
 	h.Register(mux)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	p := &posted{}
-	return &fixture{srv: srv, h: h, store: store, web: w, posted: p, resp: &participation.Responder{Store: store, Post: p, Now: time.Now, Log: log}}
+	return &fixture{log: db.Log(), srv: srv, h: h, store: store, web: w, posted: p, resp: &participation.Responder{Store: store, Post: p, Now: time.Now, Log: log}}
 }
 
-func (f *fixture) add(p *peer) { f.web.mu.Lock(); f.web.peers[p.host] = p; f.web.mu.Unlock() }
+func (f *fixture) add(p *peer) { f.web.mu.Lock(); f.web.peers[p.actor] = p; f.web.mu.Unlock() }
 
 // send posts an activity signed by the peer.
 func (f *fixture) send(t *testing.T, p *peer, activity map[string]any) int {
@@ -331,5 +342,127 @@ func TestInboxRefusals(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusBadRequest {
 		t.Errorf("not JSON: %d", res.StatusCode)
+	}
+}
+
+// join makes the peer a participant that joined freely.
+func (f *fixture) join(t *testing.T, p *peer) {
+	t.Helper()
+	if err := f.store.PutSettings(t.Context(), participation.Settings{JoinMode: domain.Open}); err != nil {
+		t.Fatal(err)
+	}
+	f.add(p)
+	if s := f.send(t, p, follow(p, "https://"+p.host+"/follows/1", domain.Public)); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+}
+
+// records reads the whole log.
+func (f *fixture) records(t *testing.T) []kernel.Record {
+	t.Helper()
+	var out []kernel.Record
+	for p := range kernel.Partitions {
+		rs, err := f.log.Read(t.Context(), p, 0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, rs...)
+	}
+	return out
+}
+
+func TestTake(t *testing.T) {
+	f := setup(t)
+	server := newPeer(t, "m.example", "Application")
+	f.join(t, server)
+	alice := &peer{host: "m.example", typ: "Person", key: newPeer(t, "m.example", "Person").key, actor: "https://m.example/users/alice"}
+	bob := &peer{host: "m.example", typ: "Person", key: newPeer(t, "m.example", "Person").key, actor: "https://m.example/users/bob"}
+	f.add(alice)
+	f.add(bob)
+	create := func(n string) map[string]any {
+		return map[string]any{"id": "https://m.example/notes/" + n + "/activity", "type": "Create", "actor": alice.actor, "to": domain.Public,
+			"object": map[string]any{"id": "https://m.example/notes/" + n, "type": "Note", "attributedTo": alice.actor}}
+	}
+	// Signed by the author, then once more: one record.
+	if s := f.send(t, alice, create("1")); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+	if s := f.send(t, alice, create("1")); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+	// Signed by the server's actor for its user (GoToSocial).
+	if s := f.send(t, server, create("2")); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+	// Signed by another user of the host: refused.
+	if s := f.send(t, bob, create("3")); s != http.StatusUnauthorized {
+		t.Errorf("signed by another user: %d", s)
+	}
+	// The server's boost of its own post (Akkoma), and a boost of what is not its own: dropped with a success.
+	boost := map[string]any{"id": "https://m.example/activities/9", "type": "Announce", "actor": server.actor, "object": "https://m.example/notes/1"}
+	if s := f.send(t, server, boost); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+	foreign := map[string]any{"id": "https://m.example/activities/10", "type": "Announce", "actor": server.actor, "object": "https://x.example/notes/1"}
+	if s := f.send(t, server, foreign); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+	// Undo of a boost goes to the intake, Undo of the Follow to the participation.
+	undo := map[string]any{"id": "https://m.example/undo/1", "type": "Undo", "actor": alice.actor,
+		"object": map[string]any{"id": "https://m.example/users/alice/boosts/1", "type": "Announce", "actor": alice.actor}}
+	if s := f.send(t, alice, undo); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+	// Malformed for the intake.
+	if s := f.send(t, alice, map[string]any{"id": "https://m.example/x", "type": "Like", "actor": alice.actor}); s != http.StatusBadRequest {
+		t.Errorf("a Like of nothing: %d", s)
+	}
+
+	recs := f.records(t)
+	kinds := map[kernel.Kind]int{}
+	for _, r := range recs {
+		kinds[r.Kind]++
+		if r.Sender != "m.example" || r.ID == "" || r.Position == 0 || r.Signatures.LD != kernel.Absent {
+			t.Errorf("%+v", r)
+		}
+	}
+	if len(recs) != 4 || kinds[kernel.Create] != 2 || kinds[kernel.ServerBoost] != 1 || kinds[kernel.Undo] != 1 {
+		t.Fatalf("%v", kinds)
+	}
+
+	if s := f.send(t, server, map[string]any{"id": "https://m.example/undo/2", "type": "Undo", "actor": server.actor, "object": "https://m.example/follows/1"}); s != http.StatusAccepted {
+		t.Fatal(s)
+	}
+	if rec, _, _ := f.store.Participant(t.Context(), "m.example"); rec.Approval != domain.Left {
+		t.Fatalf("%+v", rec.Participant)
+	}
+	// Left: no more taken.
+	if s := f.send(t, alice, create("4")); s != http.StatusForbidden {
+		t.Errorf("after leaving: %d", s)
+	}
+}
+
+func TestTakeUnavailable(t *testing.T) {
+	f := setup(t)
+	server := newPeer(t, "m.example", "Application")
+	f.join(t, server)
+	// The author's key is not known, and the limit of fetches is spent: 503 with Retry-After.
+	for range 100 {
+		_, _ = f.h.Limits.Allow(t.Context(), "key-fetch:m.example", activitypub.KeyFetchesPerHost)
+	}
+	carol := &peer{host: "m.example", typ: "Person", key: newPeer(t, "m.example", "Person").key, actor: "https://m.example/users/carol"}
+	f.add(carol)
+	body, _ := json.Marshal(map[string]any{"id": "https://m.example/d/1", "type": "Delete", "actor": carol.actor, "object": carol.actor})
+	u, _ := url.Parse("https://relay.example/inbox")
+	h, _ := signature.Sign(signature.Outgoing{Method: http.MethodPost, URL: u, Body: body, Now: time.Now()}, signature.Signer{KeyID: carol.keyID(), Key: carol.key}, signature.Cavage)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, f.srv.URL+"/inbox", bytes.NewReader(body))
+	req.Header = h
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") == "" {
+		t.Fatalf("%d %q", res.StatusCode, res.Header.Get("Retry-After"))
 	}
 }

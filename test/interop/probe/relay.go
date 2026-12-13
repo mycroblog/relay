@@ -11,6 +11,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -70,12 +72,22 @@ type Relay struct {
 	participants map[string]*Participant
 	actors       map[string]*actor
 	changed      chan struct{}
+	capture      string // a directory to write every request body to; empty: none
+	captured     int
 }
 
 // New returns a relay at host that signs with key.
 func New(host string, client *http.Client, key Key) *Relay {
 	return &Relay{Host: host, Client: client, key: key, refuseCavage: map[string]bool{}, participants: map[string]*Participant{},
 		actors: map[string]*actor{}, changed: make(chan struct{})}
+}
+
+// Capture writes the body of every request to the inbox to a file in dir from now on, named by the order of
+// arrival, the sender's host and the activity's type. The intake's tests take real activities from there.
+func (r *Relay) Capture(dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.capture = dir
 }
 
 // Actor is the URI of the relay's actor.
@@ -159,6 +171,13 @@ func (r *Relay) receive(req *http.Request) (int, string) {
 	rec.Status, rec.Reason = r.accept(req, rec)
 	r.mu.Lock()
 	r.received = append(r.received, rec)
+	if r.capture != "" {
+		r.captured++
+		var a struct{ Type string }
+		_ = json.Unmarshal(body, &a)
+		name := fmt.Sprintf("%04d-%s-%s.json", r.captured, rec.Host(), a.Type)
+		_ = os.WriteFile(filepath.Join(r.capture, filepath.Base(name)), body, 0o600) // best effort: a test aid
+	}
 	close(r.changed)
 	r.changed = make(chan struct{})
 	r.mu.Unlock()

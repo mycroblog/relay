@@ -73,6 +73,9 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		workers.Go(func() { m.responder.Run(work, m.wake) })
 		workers.Go(func() { m.software.Run(work) })
 	}
+	if cfg.Has(config.RoleIntake) {
+		workers.Go(func() { m.sweeper.Run(work) })
+	}
 	defer func() { stopWork(); workers.Wait() }()
 	p.ready.Store(true)
 	log.InfoContext(ctx, "relay started", "version", Version, "host", cfg.Host, "roles", cfg.Roles, "listen", l.Addr().String(), "database", cfg.Database)

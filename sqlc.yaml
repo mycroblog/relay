@@ -14,6 +14,8 @@ sql:
       - schema/00-platform/postgres.sql
       - schema/10-signature/postgres.sql
       - schema/20-participation/postgres.sql
+      - schema/30-intake/postgres.sql
+      - schema/40-log/postgres.sql
     queries: queries/postgres/platform
     gen:
       go: &postgres-go
@@ -31,6 +33,8 @@ sql:
       - schema/00-platform/sqlite.sql
       - schema/10-signature/sqlite.sql
       - schema/20-participation/sqlite.sql
+      - schema/30-intake/sqlite.sql
+      - schema/40-log/sqlite.sql
     queries: queries/sqlite/platform
     gen:
       go: &sqlite-go
@@ -74,3 +78,39 @@ sql:
         <<: *sqlite-go
         package: participationgen
         out: internal/adapter/db/sqlite/participationgen
+  - name: postgres-intake
+    engine: postgresql
+    schema: *postgres-schema
+    queries: queries/postgres/intake
+    gen:
+      go:
+        <<: *postgres-go
+        package: intakegen
+        out: internal/adapter/db/postgres/intakegen
+  - name: sqlite-intake
+    engine: sqlite
+    schema: *sqlite-schema
+    queries: queries/sqlite/intake
+    gen:
+      go:
+        <<: *sqlite-go
+        package: intakegen
+        out: internal/adapter/db/sqlite/intakegen
+  - name: postgres-log
+    engine: postgresql
+    schema: *postgres-schema
+    queries: queries/postgres/log
+    gen:
+      go:
+        <<: *postgres-go
+        package: loggen
+        out: internal/adapter/db/postgres/loggen
+  - name: sqlite-log
+    engine: sqlite
+    schema: *sqlite-schema
+    queries: queries/sqlite/log
+    gen:
+      go:
+        <<: *sqlite-go
+        package: loggen
+        out: internal/adapter/db/sqlite/loggen

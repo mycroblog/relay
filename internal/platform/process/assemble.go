@@ -3,6 +3,7 @@
 package process
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"log/slog"
@@ -13,30 +14,38 @@ import (
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite"
 	limitsadapter "github.com/mycroblog/relay/internal/adapter/limits"
 	outboundadapter "github.com/mycroblog/relay/internal/adapter/outbound"
+	"github.com/mycroblog/relay/internal/app/intake"
 	"github.com/mycroblog/relay/internal/app/outbound"
 	"github.com/mycroblog/relay/internal/app/participation"
+	"github.com/mycroblog/relay/internal/app/recordlog"
 	appsig "github.com/mycroblog/relay/internal/app/signature"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	domain "github.com/mycroblog/relay/internal/domain/participation"
 	"github.com/mycroblog/relay/internal/domain/signature"
 	"github.com/mycroblog/relay/internal/interface/activitypub"
 	"github.com/mycroblog/relay/internal/platform/config"
 )
 
-// stores are the modules' stores of the database.
+// appendBatch is the most records in one append to the log (ADR-0002 §4). Provisional until phase 9.
+const appendBatch = 256
+
+// stores are the modules' stores of the database, and its log.
 type stores struct {
 	keys          appsig.Store
 	schemes       outbound.Schemes
 	participation participation.Store
+	intake        intake.Store
+	log           recordlog.Log
 }
 
 func storesOf(db Database) (stores, error) {
 	switch d := db.(type) {
 	case pg:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log()}, nil
 	case *sqlite.DB:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log()}, nil
 	}
 	return stores{}, fmt.Errorf("process: a database of type %T", db)
 }
@@ -47,6 +56,7 @@ type modules struct {
 	activity  *activitypub.Handler
 	responder *participation.Responder
 	software  *participation.SoftwareReader
+	sweeper   intake.Sweeper
 	wake      chan struct{}
 }
 
@@ -81,12 +91,25 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		},
 	}
 	verify := &appsig.Keys{Store: s.keys, Fetch: fetcher, Now: now}
-	return &modules{
-		client: client,
-		activity: &activitypub.Handler{
-			Host: cfg.Host, Version: Version, Keys: currentKeys, Participation: svc, Verify: verify,
-			Limits: &limitsadapter.Memory{}, Log: log,
+	metrics, err := intake.NewMetrics()
+	if err != nil {
+		return nil, err
+	}
+	handler := &activitypub.Handler{
+		Host: cfg.Host, Version: Version, Keys: currentKeys, Participation: svc, Verify: verify,
+		Limits: &limitsadapter.Memory{}, Log: log,
+	}
+	handler.Intake = &intake.Service{
+		Store: s.intake, Log: recordlog.NewBatcher(s.log, appendBatch), Blocked: svc.Blocked, Logger: log, Metrics: metrics,
+		Authors: func(ctx context.Context, body []byte, host string) kernel.Signatures {
+			return verify.VerifyAuthor(ctx, body, handler.Permit(host)).Signatures()
 		},
+		// The delivery (phase 5) is woken by the log's notices; until then, nothing waits for them.
+	}
+	return &modules{
+		client:    client,
+		activity:  handler,
+		sweeper:   intake.Sweeper{Store: s.intake, Logger: log},
 		responder: &participation.Responder{Store: s.participation, Post: sender, Now: now, Log: log},
 		software:  &participation.SoftwareReader{Store: s.participation, Client: client, Log: log},
 		wake:      wake,

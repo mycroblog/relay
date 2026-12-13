@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package postgres
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/mycroblog/relay/internal/adapter/db/postgres/intakegen"
+	app "github.com/mycroblog/relay/internal/app/intake"
+	"github.com/mycroblog/relay/internal/domain/intake"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
+)
+
+// IntakeStore is the store of the intake module.
+type IntakeStore struct{ db *DB }
+
+var _ app.Store = IntakeStore{}
+
+// Intake returns the store of the intake module.
+func (d *DB) Intake() IntakeStore { return IntakeStore{d} }
+
+func (s IntakeStore) q() *intakegen.Queries { return intakegen.New(s.db.Pool) }
+
+// key is how the intake's tables name an activity or a URI: its SHA-256, so that a long one costs no more.
+func key(s string) []byte {
+	h := sha256.Sum256([]byte(s))
+	return h[:]
+}
+
+// Settings implements app.Store.
+func (s IntakeStore) Settings(ctx context.Context) (app.Settings, error) {
+	r, err := s.q().Settings(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return app.DefaultSettings, nil
+	}
+	if err != nil {
+		return app.Settings{}, err
+	}
+	var c filter.Condition
+	if err := json.Unmarshal([]byte(r.Condition), &c); err != nil {
+		return app.Settings{}, err
+	}
+	return app.Settings{Condition: c, Retention: time.Duration(r.RetentionSeconds) * time.Second, LogLimit: r.LogLimit}, nil
+}
+
+// PutSettings implements app.Store.
+func (s IntakeStore) PutSettings(ctx context.Context, v app.Settings) error {
+	c, err := json.Marshal(v.Condition)
+	if err != nil {
+		return err
+	}
+	return s.q().PutSettings(ctx, intakegen.PutSettingsParams{Condition: string(c), RetentionSeconds: int64(v.Retention / time.Second), LogLimit: v.LogLimit})
+}
+
+// Claim implements app.Store.
+func (s IntakeStore) Claim(ctx context.Context, activity, token string, hold time.Duration) (app.Claimed, error) {
+	k := key(activity)
+	for {
+		held, err := s.q().HoldActivity(ctx, intakegen.HoldActivityParams{Key: k, Token: token, HoldSeconds: hold.Seconds()})
+		if err != nil {
+			return 0, err
+		}
+		if len(held) > 0 {
+			return app.Mine, nil
+		}
+		state, err := s.q().ActivityState(ctx, k)
+		if err != nil {
+			return 0, err
+		}
+		if len(state) == 0 {
+			continue // it expired in between
+		}
+		if state[0] == "taken" {
+			return app.Taken, nil
+		}
+		return app.Busy, nil
+	}
+}
+
+// Release implements app.Store.
+func (s IntakeStore) Release(ctx context.Context, activity, token string) error {
+	return s.q().ReleaseActivity(ctx, intakegen.ReleaseActivityParams{Key: key(activity), Token: token})
+}
+
+// Settle implements app.Store.
+func (s IntakeStore) Settle(ctx context.Context, activity string, keep time.Duration, marks []intake.Mark) error {
+	return pgx.BeginFunc(ctx, s.db.Pool, func(tx pgx.Tx) error {
+		q := intakegen.New(tx)
+		if err := q.TakeActivity(ctx, intakegen.TakeActivityParams{Key: key(activity), KeepSeconds: keep.Seconds()}); err != nil {
+			return err
+		}
+		for _, m := range marks {
+			if err := q.Mark(ctx, intakegen.MarkParams{Kind: string(m.Kind), Key: key(m.URI), KeepSeconds: keep.Seconds()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Known implements app.Store.
+func (s IntakeStore) Known(ctx context.Context, post, author string) (intake.Known, error) {
+	var p []byte
+	if post != "" {
+		p = key(post)
+	}
+	kinds, err := s.q().Marks(ctx, intakegen.MarksParams{Post: p, Author: key(author)})
+	return knownOf(kinds), err
+}
+
+func knownOf(kinds []string) intake.Known {
+	var k intake.Known
+	for _, kind := range kinds {
+		switch intake.MarkKind(kind) {
+		case intake.DeletedPost:
+			k.PostDeleted = true
+		case intake.DeletedAuthor:
+			k.AuthorDeleted = true
+		case intake.RelayedPost:
+			k.Relayed = true
+		}
+	}
+	return k
+}
+
+// Sweep implements app.Store.
+func (s IntakeStore) Sweep(ctx context.Context, limit int) (int, error) {
+	n, err := s.q().SweepActivities(ctx, int4(limit))
+	if err != nil || int(n) >= limit {
+		return int(n), err
+	}
+	m, err := s.q().SweepMarks(ctx, int4(limit-int(n)))
+	return int(n + m), err
+}

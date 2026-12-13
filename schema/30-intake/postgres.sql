@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The intake module (ADR-0011).
+
+-- What the operator decides of the intake.
+CREATE TABLE intake_settings (
+  id smallint PRIMARY KEY CHECK (id = 1),
+  condition text NOT NULL,          -- the relay's condition (FR-231), as JSON
+  retention_seconds bigint NOT NULL CHECK (retention_seconds > 0), -- of the log (ADR-0002 §8)
+  log_limit bigint NOT NULL CHECK (log_limit >= 0), -- bytes; 0: none (ADR-0011 §4)
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- The activities being taken and taken, by the SHA-256 of their id (ADR-0011 §2). One row per activity.
+CREATE TABLE intake_activities (
+  key bytea PRIMARY KEY,
+  state text NOT NULL CHECK (state IN ('holding', 'taken')),
+  token text NOT NULL, -- of the holder; empty once taken
+  expires_at timestamptz NOT NULL
+);
+
+CREATE INDEX intake_activities_expires ON intake_activities (expires_at);
+
+-- The posts deleted and relayed, and the authors deleted, by the SHA-256 of their URI (ADR-0011 §2, §3). At most
+-- one row per post or author and kind.
+CREATE TABLE intake_marks (
+  kind text NOT NULL CHECK (kind IN ('deleted-post', 'deleted-author', 'relayed-post')),
+  key bytea NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (kind, key)
+);
+
+CREATE INDEX intake_marks_expires ON intake_marks (expires_at);

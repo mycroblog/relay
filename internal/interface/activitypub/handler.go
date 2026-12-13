@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/mycroblog/relay/internal/app/intake"
 	"github.com/mycroblog/relay/internal/app/limits"
 	"github.com/mycroblog/relay/internal/app/participation"
 	appsig "github.com/mycroblog/relay/internal/app/signature"
@@ -18,6 +19,7 @@ type Handler struct {
 	Version       string
 	Keys          func() signature.RelayKeys
 	Participation *participation.Service
+	Intake        *intake.Service
 	Verify        *appsig.Keys
 	Limits        limits.Limiter
 	Log           *slog.Logger

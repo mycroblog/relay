@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/signature"
 )
 
@@ -54,6 +55,11 @@ func verifyWith(k StoredKey, verify func(crypto.PublicKey) error) error {
 type Author struct {
 	LD    signature.Verdict // RsaSignature2017
 	Proof signature.Verdict // FEP-8b32
+}
+
+// Signatures returns the verdicts as a record keeps them.
+func (a Author) Signatures() kernel.Signatures {
+	return kernel.Signatures{LD: kernel.Verdict(a.LD), Proof: kernel.Verdict(a.Proof)}
 }
 
 // Valid reports whether either signature of the author holds.
