@@ -126,17 +126,67 @@ func Rotation(t *testing.T, s app.RotationStore, rewind func(t *testing.T, d tim
 	if err := start(); !errors.Is(err, app.ErrPreviousKey) {
 		t.Fatal(err)
 	}
-	if err := r.End(ctx); err != nil {
+	use(keys[1], keys[0])
+	// Once the last one takes the Update and its wait is over, the change ends by itself.
+	inboxes.refuses("b.example", false)
+	rewind(t, 3*time.Hour)
+	if err := r.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if st, _ := s.KeyState(ctx); st.Previous != first.KeyID {
+		t.Fatal("ended before the wait", st)
+	}
+	rewind(t, app.SwitchAfter+time.Minute)
+	if err := r.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := s.KeyState(ctx); st.Current != second.KeyID || st.Previous != "" {
+		t.Fatal("not ended", st)
+	}
+	if _, ok := r.Other("b.example"); ok || r.Key("b.example").KeyID != second.KeyID {
+		t.Fatal("another key after the change")
+	}
+	// A change with no participant left, as an older build may leave it, ends at the next look.
+	if err := s.Begin(ctx, second.KeyID, first.KeyID, nil); err != nil {
+		t.Fatal(err)
+	}
+	use(keys[1], keys[0])
 	if err := start(); err != nil {
 		t.Fatal(err)
 	}
-	if r.Key("b.example").KeyID != second.KeyID {
-		t.Fatal("not ended")
+	if err := r.Once(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := r.Other("b.example"); ok {
-		t.Fatal("another key after the change")
+	if st, _ := s.KeyState(ctx); st.Previous != "" {
+		t.Fatal("not ended", st)
+	}
+	// The older key may leave now.
+	use(keys[1])
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	// The operator may end a change before every participant took the Update.
+	inboxes.refuses("a.example", true)
+	use(keys[2], keys[1])
+	third := ring(keys[2]).Current()
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r.Key("a.example").KeyID != second.KeyID {
+		t.Fatal("switched without the Update")
+	}
+	if err := r.End(ctx); err != nil {
+		t.Fatal(err)
+	}
+	use(keys[2])
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	if r.Key("a.example").KeyID != third.KeyID {
+		t.Fatal("not ended")
 	}
 	if pending, _ := s.Pending(ctx); len(pending) != 0 {
 		t.Fatal(pending)
@@ -179,6 +229,12 @@ func (in *inboxes) Do(_ context.Context, r outbound.Request) (*outbound.Response
 		return &outbound.Response{Status: http.StatusServiceUnavailable}, nil
 	}
 	return &outbound.Response{Status: http.StatusAccepted}, nil
+}
+
+func (in *inboxes) refuses(host string, refuse bool) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.refuse[host] = refuse
 }
 
 func (in *inboxes) updates(host string) []update {

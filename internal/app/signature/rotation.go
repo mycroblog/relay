@@ -216,7 +216,7 @@ func (r *Rotation) Once(ctx context.Context) error {
 		return err
 	}
 	r.mu.RLock()
-	going := len(r.pending) > 0
+	going := r.previous.Key != nil
 	r.mu.RUnlock()
 	if !going {
 		return nil
@@ -229,6 +229,17 @@ func (r *Rotation) Once(ctx context.Context) error {
 		if err := r.step(ctx, s); err != nil {
 			return err
 		}
+	}
+	pending, err := r.Store.Pending(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		// Every participant is on the new key: the change is over (ADR-0005 §5).
+		if err := r.Store.PutCurrent(ctx, r.Keys().Current().KeyID); err != nil {
+			return err
+		}
+		r.Logger.InfoContext(ctx, "every participant is on the new key: the older keys can be removed from the key source")
 	}
 	return r.Refresh(ctx)
 }
