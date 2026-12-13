@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Package process starts and stops a relay process (ADR-0013 §2): it checks what the process depends on,
+// serves the roles that the settings give it, and on the signal stops taking work, finishes what it holds and
+// exits within the time the environment allows.
+package process
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/mycroblog/relay/internal/platform/config"
+)
+
+// Version is the version of the program, set at build time.
+var Version = "dev"
+
+// Serve runs the process until ctx ends, then stops it.
+func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
+	if cfg.AllowPrivateNetworks {
+		log.WarnContext(ctx, "RELAY_ALLOW_PRIVATE_NETWORKS is on: outbound HTTP reaches addresses that are not public; use it for tests only")
+	}
+	db, err := OpenDatabase(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	if err := startupChecks(ctx, cfg, db); err != nil {
+		return err
+	}
+	keys, err := LoadKeys(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	log.InfoContext(ctx, "relay keys", "current", keys.Current().KeyID, "older", len(keys.Older()))
+
+	p := &Process{cfg: cfg, log: log, db: db}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", p.livez)
+	mux.HandleFunc("GET /readyz", p.readyz)
+
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(l) }()
+	p.ready.Store(true)
+	log.InfoContext(ctx, "relay started", "version", Version, "host", cfg.Host, "roles", cfg.Roles, "listen", l.Addr().String(), "database", cfg.Database)
+
+	select {
+	case err := <-served:
+		return fmt.Errorf("the HTTP server stopped: %w", err)
+	case <-ctx.Done():
+	}
+	// Stop being chosen for new requests first, then let the ones in flight end.
+	p.ready.Store(false)
+	log.InfoContext(ctx, "relay stopping", "timeout", cfg.ShutdownTimeout.String())
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(stop); err != nil {
+		return fmt.Errorf("stopping the HTTP server: %w", err)
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	log.InfoContext(ctx, "relay stopped")
+	return nil
+}
+
+// startupChecks refuses to start without the database, on a schema of another version, or with another host.
+func startupChecks(ctx context.Context, cfg *config.Config, db Database) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := db.Ping(ctx); err != nil {
+		return fmt.Errorf("the database does not answer: %w", err)
+	}
+	if err := db.CheckSchema(ctx); err != nil {
+		return err
+	}
+	return db.ClaimHost(ctx, cfg.Host)
+}
+
+// Process is a running process.
+type Process struct {
+	cfg   *config.Config
+	log   *slog.Logger
+	db    Database
+	ready atomic.Bool
+}
+
+// livez answers while the process runs: a failure means it should be restarted.
+func (p *Process) livez(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+// readyz answers whether the process takes requests now: it has started, is not stopping, and reaches its
+// database.
+func (p *Process) readyz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !p.ready.Load() {
+		http.Error(w, "not ready", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := p.db.Ping(ctx); err != nil {
+		p.log.WarnContext(ctx, "readiness: the database does not answer", "error", err)
+		http.Error(w, "the database does not answer", http.StatusServiceUnavailable)
+		return
+	}
+	_, _ = w.Write([]byte("ok\n"))
+}

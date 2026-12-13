@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# What the tests of the adapters need (NFR-PORT-4). `task services` starts it; `task test` uses it.
+# The images are pinned by digest, like the interoperability stack's.
+name: relay-dev
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+    environment:
+      POSTGRES_PASSWORD: postgres
+    command: [postgres, -c, max_connections=500, -c, fsync=off]
+    ports: ["127.0.0.1:15432:5432"]
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres, -h, 127.0.0.1]
+      interval: 1s
+      retries: 60

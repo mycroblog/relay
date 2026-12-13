@@ -1,0 +1,75 @@
+{
+  "activity": {
+    "@context": [
+      "https://www.w3.org/ns/activitystreams",
+      "https://w3id.org/security/v1",
+      {
+        "Key": "sec:Key",
+        "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
+        "sensitive": "as:sensitive",
+        "Hashtag": "as:Hashtag",
+        "quoteUrl": "as:quoteUrl",
+        "toot": "http://joinmastodon.org/ns#",
+        "Emoji": "toot:Emoji",
+        "featured": "toot:featured",
+        "discoverable": "toot:discoverable",
+        "schema": "http://schema.org#",
+        "PropertyValue": "schema:PropertyValue",
+        "value": "schema:value",
+        "misskey": "https://misskey-hub.net/ns#",
+        "_misskey_content": "misskey:_misskey_content",
+        "_misskey_quote": "misskey:_misskey_quote",
+        "_misskey_reaction": "misskey:_misskey_reaction",
+        "_misskey_votes": "misskey:_misskey_votes",
+        "_misskey_summary": "misskey:_misskey_summary",
+        "_misskey_followedMessage": "misskey:_misskey_followedMessage",
+        "_misskey_requireSigninToViewContents": "misskey:_misskey_requireSigninToViewContents",
+        "_misskey_makeNotesFollowersOnlyBefore": "misskey:_misskey_makeNotesFollowersOnlyBefore",
+        "_misskey_makeNotesHiddenBefore": "misskey:_misskey_makeNotesHiddenBefore",
+        "_misskey_license": "misskey:_misskey_license",
+        "freeText": {
+          "@id": "misskey:freeText",
+          "@type": "schema:text"
+        },
+        "isCat": "misskey:isCat",
+        "vcard": "http://www.w3.org/2006/vcard/ns#"
+      }
+    ],
+    "id": "https://misskey.test/notes/auozsm97xzve0011/activity",
+    "actor": "https://misskey.test/users/auotlz0rxzve0002",
+    "type": "Create",
+    "published": "2026-12-13T05:53:41.035Z",
+    "object": {
+      "id": "https://misskey.test/notes/auozsm97xzve0011",
+      "type": "Note",
+      "attributedTo": "https://misskey.test/users/auotlz0rxzve0002",
+      "content": "interop post vksfa2e7qn",
+      "published": "2026-12-13T05:53:41.035Z",
+      "to": [
+        "https://www.w3.org/ns/activitystreams#Public"
+      ],
+      "cc": [
+        "https://misskey.test/users/auotlz0rxzve0002/followers"
+      ],
+      "inReplyTo": null,
+      "attachment": [],
+      "sensitive": false,
+      "tag": []
+    },
+    "to": [
+      "https://www.w3.org/ns/activitystreams#Public"
+    ],
+    "cc": [
+      "https://misskey.test/users/auotlz0rxzve0002/followers"
+    ],
+    "signature": {
+      "type": "RsaSignature2017",
+      "creator": "https://misskey.test/users/auotlz0rxzve0002#main-key",
+      "nonce": "044f2fca47a252a9edeba6823d31da26",
+      "created": "2026-12-13T05:53:41.056Z",
+      "signatureValue": "x4430rslhrE+cER0nrI7VN04ZUUsu7HUn/riZxA7pJdyn9MCfV5SyVn905NEDiywzg0KilI8NiI1hVMpzlKte0ZAbvlSvVQg8AiffhcBlvttHaXEitaJMifPXuCqe7rgdImaOJRCQTXX4YZanAnxcJBBbAJQeZXen07xAWvzrL+xdYHYol1YdyujzJUgrTxyes4tpuylbIs6tijnkEPcTeMM3fLszB/I/fDJ6x20lJZb0iIegVi2FtNLYSa+NHFoKce3eTs+ElOHSjKFhlzqSDVTC96prp0jaSq2GoXWsThjc2Fit0gUkvg9lfqg11qUKAKoLtV604ty2vxta5BqrQ=="
+    }
+  },
+  "keyId": "https://misskey.test/users/auotlz0rxzve0002#main-key",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2/Fq0uFuMbrGWVelGclj\n+o4LL35EkilC8dJ6EysZeB/sIrr5ew9Rus9ZqkBFtNtqi80vKwiZ1COHjk4gUnXr\nQS+Edw9txNsOMZ1ttjrfH5wc/9VSLV/sowF8kj25cPk6JxlTjtyoL7j+qQUIrPpj\n1Y00hUjrOjcDniDEfzmg9IIvXcEXVap6pDNBaYFwKjHGu4/BGCwpk8mtLnYAdj3p\nmgbdmXOe0bd+xaXyCWQS2o2wn/JFdYBM8fpdkHptmtvmhnC9riKkAhTbZrVsiYiA\nLCQltLDQuZX7EHSnIKf3uisoelBK2AxVy2xbyd/54NxVqAqgsC4gQJgr/fXfyC1F\n8wIDAQAB\n-----END PUBLIC KEY-----\n"
+}

@@ -195,12 +195,12 @@ func (r *Relay) accept(req *http.Request, rec *Received) (int, string) {
 	if hostOf(owner) != rec.Host() {
 		return http.StatusUnauthorized, "signed by another host: " + owner
 	}
-	switch {
-	case a.Type == "Follow":
+	switch a.Type {
+	case "Follow":
 		if err := r.join(req.Context(), rec); err != nil {
 			return http.StatusBadRequest, err.Error()
 		}
-	case a.Type == "Accept" || a.Type == "Reject":
+	case "Accept", "Reject":
 		r.mu.Lock()
 		if p := r.participants[rec.Host()]; p != nil && p.FollowID != "" && rec.Object == p.FollowID {
 			p.FollowBack = map[string]string{"Accept": "accepted", "Reject": "rejected"}[a.Type]

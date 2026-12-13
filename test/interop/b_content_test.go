@@ -41,7 +41,7 @@ func TestSend(t *testing.T) {
 				t.Errorf("%s: %v", from, err)
 			}
 		}
-		p, _, r := publish(t, from, "public")
+		p, _, r := publish(t, from)
 		record("post", r)
 		_, _, r = publishMaybe(t, from, "unlisted")
 		record("unlisted post", r)
@@ -87,7 +87,7 @@ func TestAnnounce(t *testing.T) {
 // TestForwardCreate: who takes the author's own Create from the relay.
 func TestForwardCreate(t *testing.T) {
 	eachSender(t, func(t *testing.T, from string) {
-		p, _, r := publish(t, from, "public")
+		p, _, r := publish(t, from)
 		if r.Type != "Create" {
 			t.Skipf("%s sends no Create", from)
 		}
@@ -103,7 +103,7 @@ func TestForwardTampered(t *testing.T) {
 	for _, from := range []string{"open", "misskey", "my"} {
 		t.Run(from, func(t *testing.T) {
 			t.Parallel()
-			p, text, r := publish(t, from, "public")
+			p, text, r := publish(t, from)
 			deliverAll(t, from, bytes.ReplaceAll(r.Body, []byte(text), []byte("forged")))
 			observe(t, "Tampered Create", from, expect(from, func(string) bool { return false }), contains(textOf, p.uri, "forged"))
 			spread(t, from, p)
@@ -119,7 +119,7 @@ func TestEdit(t *testing.T) {
 			t.Skipf("%s sends no edits", from)
 		}
 		for _, by := range []string{"Forwarded Update", "Announce of the Create after an edit"} {
-			p, _, create := publish(t, from, "public")
+			p, _, create := publish(t, from)
 			spread(t, from, p)
 			edited := unique("edit")
 			// Servers tell edits apart by the second.
@@ -148,7 +148,7 @@ func TestEdit(t *testing.T) {
 // TestForwardDelete: who deletes a post by the author's own Delete from the relay.
 func TestForwardDelete(t *testing.T) {
 	eachSender(t, func(t *testing.T, from string) {
-		p, _, _ := publish(t, from, "public")
+		p, _, _ := publish(t, from)
 		spread(t, from, p)
 		if err := e.servers[from].remove(t.Context(), p); err != nil {
 			t.Fatal(err)
@@ -180,7 +180,7 @@ func TestForwardDelete(t *testing.T) {
 func TestForwardProfile(t *testing.T) {
 	// Not parallel with itself only: a user has one name.
 	eachSender(t, func(t *testing.T, from string) {
-		p, _, create := publish(t, from, "public")
+		p, _, create := publish(t, from)
 		spread(t, from, p)
 		n := unique("name")
 		if err := e.servers[from].rename(t.Context(), n); err != nil {
@@ -215,7 +215,7 @@ func TestForwardActions(t *testing.T) {
 	} {
 		t.Run(a.kind, func(t *testing.T) {
 			eachSender(t, func(t *testing.T, from string) {
-				p, _, _ := publish(t, from, "public")
+				p, _, _ := publish(t, from)
 				// Servers pin a few posts at most.
 				t.Cleanup(func() { _ = e.servers[from].remove(context.WithoutCancel(t.Context()), p) })
 				if a.known {
@@ -247,7 +247,7 @@ func TestForwardActions(t *testing.T) {
 // TestRFC9421: who takes an Announce signed with RFC 9421, and whether a server signs so after a 401.
 func TestRFC9421(t *testing.T) {
 	t.Run("send", func(t *testing.T) {
-		p, _, _ := publish(t, "open", "public")
+		p, _, _ := publish(t, "open")
 		for _, to := range others("open") {
 			d, err := e.relay.DeliverSigned(t.Context(), e.relay.Participant(e.servers[to].host).Inbox, e.relay.Announce(p.uri), e.relay.Key(), probe.RFC9421)
 			if err != nil {
@@ -282,7 +282,7 @@ func TestEditDelayed(t *testing.T) {
 	for _, from := range []string{"mastodon", "open"} {
 		t.Run(from, func(t *testing.T) {
 			t.Parallel()
-			p, _, _ := publish(t, from, "public")
+			p, _, _ := publish(t, from)
 			spread(t, from, p)
 			edited := unique("edit")
 			time.Sleep(2 * time.Second)

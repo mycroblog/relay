@@ -177,7 +177,10 @@ func poll(ctx context.Context, check func() (bool, error)) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w; last: %v", ctx.Err(), err)
+			if err != nil {
+				return fmt.Errorf("%w; last: %w", ctx.Err(), err)
+			}
+			return ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
@@ -240,9 +243,9 @@ func others(from string) []string {
 }
 
 // publish posts on a server and waits for what it sends the relay: a Create, or Akkoma's relay Announce.
-func publish(t *testing.T, from, visibility string) (post, string, *probe.Received) {
+func publish(t *testing.T, from string) (post, string, *probe.Received) {
 	t.Helper()
-	p, text, r := publishMaybe(t, from, visibility)
+	p, text, r := publishMaybe(t, from, "public")
 	if r == nil {
 		t.Fatalf("%s did not send %s", from, p.uri)
 	}

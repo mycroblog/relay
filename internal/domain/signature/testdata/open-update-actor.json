@@ -1,0 +1,120 @@
+{
+  "activity": {
+    "@context": [
+      "https://www.w3.org/ns/activitystreams",
+      "https://w3id.org/security/v1",
+      "https://purl.archive.org/socialweb/webfinger",
+      {
+        "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
+        "toot": "http://joinmastodon.org/ns#",
+        "featured": {
+          "@id": "toot:featured",
+          "@type": "@id"
+        },
+        "featuredTags": {
+          "@id": "toot:featuredTags",
+          "@type": "@id"
+        },
+        "alsoKnownAs": {
+          "@id": "as:alsoKnownAs",
+          "@type": "@id"
+        },
+        "movedTo": {
+          "@id": "as:movedTo",
+          "@type": "@id"
+        },
+        "schema": "http://schema.org#",
+        "PropertyValue": "schema:PropertyValue",
+        "value": "schema:value",
+        "discoverable": "toot:discoverable",
+        "suspended": "toot:suspended",
+        "memorial": "toot:memorial",
+        "indexable": "toot:indexable",
+        "attributionDomains": {
+          "@id": "toot:attributionDomains",
+          "@container": "@set"
+        },
+        "showFeatured": "toot:showFeatured",
+        "showMedia": "toot:showMedia",
+        "showRepliesInMedia": "toot:showRepliesInMedia",
+        "gts": "https://gotosocial.org/ns#",
+        "interactionPolicy": {
+          "@id": "gts:interactionPolicy",
+          "@type": "@id"
+        },
+        "canFeature": {
+          "@id": "https://w3id.org/fep/7aa9#canFeature",
+          "@type": "@id"
+        },
+        "canQuote": {
+          "@id": "gts:canQuote",
+          "@type": "@id"
+        },
+        "automaticApproval": {
+          "@id": "gts:automaticApproval",
+          "@type": "@id"
+        },
+        "manualApproval": {
+          "@id": "gts:manualApproval",
+          "@type": "@id"
+        }
+      }
+    ],
+    "id": "https://open.test/ap/users/117776765580957798#updates/1797141222",
+    "type": "Update",
+    "actor": "https://open.test/ap/users/117776765580957798",
+    "to": [
+      "https://www.w3.org/ns/activitystreams#Public"
+    ],
+    "object": {
+      "id": "https://open.test/ap/users/117776765580957798",
+      "webfinger": "poster@open.test",
+      "type": "Person",
+      "following": "https://open.test/ap/users/117776765580957798/following",
+      "followers": "https://open.test/ap/users/117776765580957798/followers",
+      "inbox": "https://open.test/ap/users/117776765580957798/inbox",
+      "outbox": "https://open.test/ap/users/117776765580957798/outbox",
+      "featured": "https://open.test/ap/users/117776765580957798/collections/featured",
+      "featuredTags": "https://open.test/ap/users/117776765580957798/collections/tags",
+      "preferredUsername": "poster",
+      "name": "interop name fidvsadnak",
+      "summary": "",
+      "url": "https://open.test/@poster",
+      "manuallyApprovesFollowers": false,
+      "discoverable": false,
+      "indexable": false,
+      "published": "2026-12-13T00:00:00Z",
+      "memorial": false,
+      "showFeatured": true,
+      "showMedia": true,
+      "showRepliesInMedia": true,
+      "interactionPolicy": {
+        "canFeature": {
+          "automaticApproval": [
+            "https://open.test/ap/users/117776765580957798"
+          ]
+        }
+      },
+      "featuredCollections": "https://open.test/ap/users/117776765580957798/featured_collections",
+      "publicKey": {
+        "id": "https://open.test/ap/users/117776765580957798#rsa-27c7226f6725877b",
+        "owner": "https://open.test/ap/users/117776765580957798",
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwkmJpDmJAzPqsQDooiyo\nc8G+t8jQJ5GqF8UEsw+SSzUFD/VZi9/dDuk0Xb1ttEFBMn1DeYuZOGkZ5JJg/sAq\nYjifhyiSgPSOTtEslcKzm4MkWrHJLkUuArst6AxCTOzxznqctn/BfP6TvLgMQ0+I\niMqsoiiPVkwRW5lSzYFD1aeMQ0pknpRSe6e3c22sxbTURlpVYgfGI+YpzgA8MzLc\nzpTadVoDM6Ya6sZU3mZr8Yoc+yrxnKZy/fiubxyR3kclipCwLpJVP/7Rj9cdZet2\nGh85HgKMORTwDviegLb9nzpmkL8p7HeCFOQMFtJXrWrrrDzdj39SmoNv/s42iL24\nGQIDAQAB\n-----END PUBLIC KEY-----\n"
+      },
+      "tag": [],
+      "attachment": [],
+      "endpoints": {
+        "sharedInbox": "https://open.test/inbox"
+      }
+    },
+    "signature": {
+      "type": "RsaSignature2017",
+      "creator": "https://open.test/ap/users/117776765580957798#rsa-27c7226f6725877b",
+      "created": "2026-12-13T05:53:47Z",
+      "expires": "2026-12-15T05:53:47Z",
+      "signatureValue": "FySgH1pJ90hGm80sxhmXjJbcLg3efAVLeuYQuaKjr5b5WnH8Ea3BkxKwEZmF8Xt27by8Tsa8UbMNMLqAUO4ZCEXP2UXkzU4gQkFHvl3wWAZZ9JnBgq0+6ssDOJGBIzZpwqds9uLX/bQ45g5Oxnkkfni/zMYvSZs4AjIxbWff9h2XuerJtzDVo4xKDb1u3MBqaVptEkiVHhjNJW16Z2U1h0C3HEg5pNBGMHPBxEaRdLbiHqeTEslJ57tShk/wT2mcSBNqFeNqqqDIDR61TLf4fgDUxojiWKPyDahiDoRQRUqND0Rv6et7/MqdNFyu88Al+4+Maqgmjds6EqvetqjkhA=="
+    }
+  },
+  "keyId": "https://open.test/ap/users/117776765580957798#rsa-27c7226f6725877b",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwkmJpDmJAzPqsQDooiyo\nc8G+t8jQJ5GqF8UEsw+SSzUFD/VZi9/dDuk0Xb1ttEFBMn1DeYuZOGkZ5JJg/sAq\nYjifhyiSgPSOTtEslcKzm4MkWrHJLkUuArst6AxCTOzxznqctn/BfP6TvLgMQ0+I\niMqsoiiPVkwRW5lSzYFD1aeMQ0pknpRSe6e3c22sxbTURlpVYgfGI+YpzgA8MzLc\nzpTadVoDM6Ya6sZU3mZr8Yoc+yrxnKZy/fiubxyR3kclipCwLpJVP/7Rj9cdZet2\nGh85HgKMORTwDviegLb9nzpmkL8p7HeCFOQMFtJXrWrrrDzdj39SmoNv/s42iL24\nGQIDAQAB\n-----END PUBLIC KEY-----\n"
+}

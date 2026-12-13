@@ -66,12 +66,12 @@ func (s *server) read(ctx context.Context, query, uri string) (string, error) {
 }
 
 // run runs a command in a container of the stack.
-func run(ctx context.Context, service string, args ...string) (string, error) {
+func run(ctx context.Context, service string, args ...string) error {
 	out, err := exec.CommandContext(ctx, "docker", append([]string{"compose", "-p", "relay-interop", "exec", "-T", service}, args...)...).CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("%s: %w: %s", service, err, out)
+		return fmt.Errorf("%s: %w: %s", service, err, out)
 	}
-	return string(out), nil
+	return nil
 }
 
 // api calls a JSON API. A nil body sends none, and out may be nil.
@@ -150,7 +150,7 @@ func mastodon(service, host, db, token string, c *http.Client) *server {
 		liked:   `SELECT count(*) FROM favourites f JOIN statuses s ON s.id = f.status_id WHERE s.uri = %[1]s`,
 		pinned:  `SELECT count(*) FROM status_pins p JOIN statuses s ON s.id = p.status_id WHERE s.uri = %[1]s`,
 		join: func(ctx context.Context, relay string) error {
-			_, err := run(ctx, service, "bin/rails", "runner",
+			err := run(ctx, service, "bin/rails", "runner",
 				`Relay.where(inbox_url: "https://`+relay+`/inbox").first_or_create!.enable!`)
 			return err
 		}}
@@ -213,7 +213,7 @@ func akkoma(token string, c *http.Client) *server {
 		liked:   `SELECT count(*) FROM activities WHERE data->>'type' = 'Like' AND data->>'object' = %[1]s`,
 		pinned:  `SELECT count(*) FROM users WHERE pinned_objects ? %[1]s`,
 		join: func(ctx context.Context, relay string) error {
-			_, err := run(ctx, "akkoma", "/opt/akkoma/bin/pleroma_ctl", "relay", "follow", "https://"+relay+"/actor")
+			err := run(ctx, "akkoma", "/opt/akkoma/bin/pleroma_ctl", "relay", "follow", "https://"+relay+"/actor")
 			return err
 		}}
 	mastodonAPI(s, c, token)
@@ -260,7 +260,7 @@ func my(token string, c *http.Client) *server {
 		}
 	}
 	s.join = func(ctx context.Context, relay string) error {
-		_, err := run(ctx, "my", "my", "admin", "relay", "create", "https://"+relay+"/inbox")
+		err := run(ctx, "my", "my", "admin", "relay", "create", "https://"+relay+"/inbox")
 		return err
 	}
 	s.post = func(ctx context.Context, text, visibility string) (post, error) {

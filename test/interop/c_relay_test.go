@@ -63,7 +63,7 @@ func changeKey(t *testing.T, relay *probe.Relay, k probe.Key) {
 func announceFrom(t *testing.T, relay *probe.Relay, scenario string, want func(to string) bool) {
 	t.Helper()
 	for _, from := range []string{"my", "open"} {
-		p, _, _ := publish(t, from, "public")
+		p, _, _ := publish(t, from)
 		for _, to := range others(from) {
 			deliver(t, relay, to, relay.Announce(p.uri))
 		}
@@ -88,7 +88,7 @@ func TestKeyChange(t *testing.T) {
 // TestKeyChangeSameID is the way ADR-0005 rejects: Misskey keeps the old key under the ID for hours.
 func TestKeyChangeSameID(t *testing.T) {
 	relay := e.relays[samekeyHost]
-	p, _, _ := publish(t, "my", "public")
+	p, _, _ := publish(t, "my")
 	deliver(t, relay, "misskey", relay.Announce(p.uri))
 	ctx := t.Context()
 	deadline := time.Now().Add(quiet)

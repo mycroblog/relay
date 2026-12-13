@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The steps of building and checking the relay (ADR-0014). `task --list` shows them.
+version: "3"
+
+vars:
+  TOOL: go tool -modfile=tools/go.mod
+  POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:15432/postgres
+
+tasks:
+  gen:
+    desc: Generate the code that the repository keeps (sqlc)
+    sources: [sqlc.yaml, schema/**/*.sql, queries/**/*.sql]
+    cmds:
+      - "{{.TOOL}} sqlc generate"
+
+  check-gen:
+    desc: Fail when the generated code is stale
+    cmds:
+      - "{{.TOOL}} sqlc diff"
+
+  lint:
+    desc: Vet and lint
+    cmds:
+      - go vet ./...
+      - "{{.TOOL}} golangci-lint run ./..."
+
+  services:
+    desc: Start the databases that the tests use
+    cmds:
+      - docker compose -f dev/compose.yaml up -d --wait
+
+  services-down:
+    desc: Remove them
+    cmds:
+      - docker compose -f dev/compose.yaml down -v
+
+  test:
+    desc: Run every test against every adapter (NFR-PORT-4)
+    deps: [services]
+    env:
+      RELAY_TEST_POSTGRES_URL: "{{.POSTGRES_URL}}"
+    cmds:
+      - go test -count=1 -race ./...
+
+  check:
+    desc: Everything CI checks
+    cmds:
+      - task: check-gen
+      - task: lint
+      - task: test
+
+  build:
+    desc: Build the binary
+    cmds:
+      - CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/mycroblog/relay/internal/platform/process.Version={{.VERSION | default "dev"}}" -o bin/relay ./cmd/relay
+
+  interop:
+    desc: Run the interoperability tests (the stack must be up; see test/interop/README.md)
+    cmds:
+      - go test -tags interop -count=1 -timeout 50m ./test/interop/

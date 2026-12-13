@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# sqlc (ADR-0014). Every module has one entry per dialect: queries/<dialect>/<module>/*.sql become the
+# package internal/adapter/db/<dialect>/<module>gen. The schema is every module's file of the dialect
+# (&postgres-schema, &sqlite-schema; add a module's file there), so that sqlc checks a query against the tables
+# as the database holds them. A module still reads only its own
+# tables (ADR-0001 §5); the architecture test checks the imports, review checks the SQL.
+# Regenerate with `task gen`; `task check` fails when the committed code is stale.
+version: "2"
+sql:
+  - name: postgres-platform
+    engine: postgresql
+    schema: &postgres-schema
+      - schema/00-platform/postgres.sql
+      - schema/10-signature/postgres.sql
+    queries: queries/postgres/platform
+    gen:
+      go: &postgres-go
+        package: platformgen
+        out: internal/adapter/db/postgres/platformgen
+        sql_package: pgx/v5
+        emit_empty_slices: true
+        omit_unused_structs: true
+        overrides:
+          - db_type: timestamptz
+            go_type: time.Time
+  - name: sqlite-platform
+    engine: sqlite
+    schema: &sqlite-schema
+      - schema/00-platform/sqlite.sql
+      - schema/10-signature/sqlite.sql
+    queries: queries/sqlite/platform
+    gen:
+      go: &sqlite-go
+        package: platformgen
+        out: internal/adapter/db/sqlite/platformgen
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - name: postgres-signature
+    engine: postgresql
+    schema: *postgres-schema
+    queries: queries/postgres/signature
+    gen:
+      go:
+        <<: *postgres-go
+        package: signaturegen
+        out: internal/adapter/db/postgres/signaturegen
+  - name: sqlite-signature
+    engine: sqlite
+    schema: *sqlite-schema
+    queries: queries/sqlite/signature
+    gen:
+      go:
+        <<: *sqlite-go
+        package: signaturegen
+        out: internal/adapter/db/sqlite/signaturegen

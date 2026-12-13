@@ -141,7 +141,7 @@ func ParseSignature(req *http.Request, host string, body []byte) (*Signature, er
 	if body != nil {
 		got := req.Header.Get("Digest")
 		if name, value, _ := strings.Cut(got, "="); !strings.EqualFold(name, "sha-256") || value != digest(body) {
-			return nil, fmt.Errorf("Digest %q does not match the body", got)
+			return nil, fmt.Errorf("the Digest header %q does not match the body", got)
 		}
 	}
 	return &Signature{Scheme: Cavage, KeyID: p["keyId"], Covered: names, base: base, sig: sig}, nil

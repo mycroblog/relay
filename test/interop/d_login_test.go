@@ -115,7 +115,7 @@ func browse(ctx context.Context) (*steps, error) {
 func loginMastodon(service, host string) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, scope string) (string, error) {
 		// tootctl made up a password and told nobody.
-		if _, err := run(ctx, service, "bin/rails", "runner", `User.find_by!(email: "poster@`+host+`").update!(password: "`+e.secrets["password"]+`")`); err != nil {
+		if err := run(ctx, service, "bin/rails", "runner", `User.find_by!(email: "poster@`+host+`").update!(password: "`+e.secrets["password"]+`")`); err != nil {
 			return "", err
 		}
 		app, err := register(ctx, host, scope)
