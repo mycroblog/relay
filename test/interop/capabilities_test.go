@@ -2,6 +2,8 @@
 
 package interop
 
+import "time"
+
 // The tables of project/adr/0007-receiver-capabilities.md §2, as the tests expect them. A change here is a
 // change of the ADR.
 
@@ -27,9 +29,9 @@ func takesOriginal(kind, from, to string, ld bool) bool {
 		// GoToSocial fetches the post again from its server.
 		return to == "my" || to == "gotosocial" || (isMastodon(to) || to == "misskey") && ld
 	case "Update":
-		// GoToSocial fetches again at most every two hours; it did right after `my` changed a post, and the
-		// condition is not known. `my` took the edits of GoToSocial but not those of Mastodon, for reasons not
-		// known either.
+		// `my` and GoToSocial fetch the post again instead of trusting the Update. Mastodon serves the JSON of a
+		// post from a cache for up to three minutes and keeps it over an edit, so right after an edit they get
+		// the old text. ADR-0007 §3 forwards them late; TestEditDelayed checks that.
 		return isMastodon(to) && ld || to == "gotosocial" && from == "my" || to == "my" && from == "gotosocial"
 	case "Delete":
 		return to == "my" || (isMastodon(to) || to == "misskey") && ld
@@ -53,3 +55,12 @@ func takesCreateAnnounce(from, to string) bool { return isMastodon(to) && from !
 
 // takesRFC9421 tells whether the server verifies RFC 9421 signatures.
 func takesRFC9421(to string) bool { return isMastodon(to) || to == "my" }
+
+// mastodonCache is how long Mastodon serves the JSON of a post from its cache, edits or not.
+const mastodonCache = 3 * time.Minute
+
+// refetchers are the receivers that fetch an edited post again instead of trusting the forwarded Update.
+var refetchers = []string{"my", "gotosocial"}
+
+// takesDelayedEdit tells whether the receiver takes Mastodon's edit forwarded after mastodonCache.
+func takesDelayedEdit(to string) bool { return to == "my" || to == "gotosocial" }

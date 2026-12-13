@@ -275,3 +275,31 @@ func TestRFC9421(t *testing.T) {
 
 // textOf is text, under a name that a local variable does not hide.
 func textOf(s *server) string { return text(s) }
+
+// TestEditDelayed: the receivers that fetch an edited post again take Mastodon's edit when the relay forwards it
+// once Mastodon's cache of the post has expired (ADR-0007 §3).
+func TestEditDelayed(t *testing.T) {
+	for _, from := range []string{"mastodon", "open"} {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+			p, _, _ := publish(t, from, "public")
+			spread(t, from, p)
+			edited := unique("edit")
+			time.Sleep(2 * time.Second)
+			if err := e.servers[from].edit(t.Context(), p, edited); err != nil {
+				t.Fatal(err)
+			}
+			update := sent(t, from, arrives, with("Update", edited))
+			if update == nil {
+				t.Fatalf("%s sent no Update", from)
+			}
+			time.Sleep(mastodonCache + 5*time.Second)
+			want := expectation{}
+			for _, to := range refetchers {
+				want[to] = takesDelayedEdit(to)
+				deliver(t, e.relay, to, update.Body)
+			}
+			observe(t, "Forwarded Update after Mastodon's cache", from, want, contains(textOf, p.uri, edited))
+		})
+	}
+}
