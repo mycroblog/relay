@@ -84,3 +84,16 @@ ON CONFLICT (domain) DO UPDATE SET reason = excluded.reason;
 
 -- name: RemoveBlock :execrows
 DELETE FROM domain_blocks WHERE domain = @domain;
+
+-- name: SetCondition :exec
+UPDATE participants SET condition = @condition, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE host = @host;
+
+-- name: AddMove :exec
+INSERT INTO participant_moves (host, moved_at, conditioned) VALUES (@host, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), @conditioned)
+ON CONFLICT (host, moved_at) DO UPDATE SET conditioned = excluded.conditioned;
+
+-- name: Moves :many
+SELECT host, moved_at, conditioned FROM participant_moves ORDER BY host, moved_at;
+
+-- name: ForgetMoves :execrows
+DELETE FROM participant_moves WHERE moved_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || CAST(@age_seconds AS TEXT) || ' seconds');

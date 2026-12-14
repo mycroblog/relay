@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
@@ -48,6 +49,16 @@ type Record struct {
 	// DeliveringSince is when the delivery to the participant first started, by the database's clock: what was
 	// taken before is not sent to it (behavior.md §6). Zero while it never started; kept over a pause.
 	DeliveringSince time.Time
+	// Condition is the participant's own condition (FR-232), normalized; empty for none.
+	Condition filter.Condition
+	// Moves are when it got or lost a condition while the delivery went to it, oldest first.
+	Moves []Move
+}
+
+// Move is when a participant got or lost a condition of its own, and so moved to another group (ADR-0004 §1).
+type Move struct {
+	At          time.Time // by the database's clock
+	Conditioned bool      // whether it has a condition after the move
 }
 
 // ErrLeaseLost means that another worker took the response: its lease ran out.
@@ -81,6 +92,12 @@ type Store interface {
 	// SoftwareDue lists the accepted participants whose software was not read within the interval.
 	SoftwareDue(ctx context.Context, interval time.Duration, limit int) ([]string, error)
 	SetSoftware(ctx context.Context, host string, s Software) error
+
+	// SetCondition puts the participant's own condition, and records a move when it got or lost one while the
+	// delivery goes to it, in one transaction. found is false when there is no participant at the host.
+	SetCondition(ctx context.Context, host string, c filter.Condition) (found bool, err error)
+	// ForgetMoves removes the moves older than age.
+	ForgetMoves(ctx context.Context, age time.Duration) error
 
 	// Blocks lists the blocked domains, normalized.
 	Blocks(ctx context.Context) ([]string, error)

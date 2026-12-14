@@ -24,19 +24,20 @@ func Store(t *testing.T, s app.Store) {
 func settings(t *testing.T, s app.Store) {
 	ctx := t.Context()
 	got, err := s.Settings(ctx)
-	if err != nil || got.Retention != app.DefaultSettings.Retention || !got.Condition.Empty() || got.LogLimit != 0 {
+	if err != nil || got.Retention != app.DefaultSettings.Retention || !got.Condition.Empty() || got.LogLimit != 0 ||
+		got.AttributeRetention != app.DefaultSettings.AttributeRetention {
 		t.Fatalf("default: %+v %v", got, err)
 	}
 	want := app.Settings{
 		Condition: filter.Condition{IncludeTags: []string{"go", "リレー"}, ExcludeTags: []string{"spam"}, IncludeLangs: []string{"en"},
 			ExcludeLangs: []string{"ja"}, RejectUnlabeled: true},
-		Retention: 36 * time.Hour, LogLimit: 1 << 30,
+		Retention: 36 * time.Hour, LogLimit: 1 << 30, AttributeRetention: 90 * 24 * time.Hour,
 	}
 	if err := s.PutSettings(ctx, want); err != nil {
 		t.Fatal(err)
 	}
 	got, err = s.Settings(ctx)
-	if err != nil || got.Retention != want.Retention || got.LogLimit != want.LogLimit ||
+	if err != nil || got.Retention != want.Retention || got.LogLimit != want.LogLimit || got.AttributeRetention != want.AttributeRetention ||
 		strings.Join(got.Condition.IncludeTags, ",") != "go,リレー" || strings.Join(got.Condition.ExcludeTags, ",") != "spam" ||
 		strings.Join(got.Condition.IncludeLangs, ",") != "en" || strings.Join(got.Condition.ExcludeLangs, ",") != "ja" ||
 		!got.Condition.RejectUnlabeled {

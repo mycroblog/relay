@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mycroblog/relay/internal/app/attribute"
 	app "github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/domain/delivery"
@@ -19,6 +20,8 @@ import (
 type Env struct {
 	Store app.Store
 	Log   recordlog.Log
+	// Attributes is the history of the posts' attributes, on the same database.
+	Attributes attribute.Store
 	// Rewind moves back by d every time the delivery waits for: next tries, probes and reservations.
 	Rewind func(t *testing.T, d time.Duration)
 }

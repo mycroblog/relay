@@ -29,6 +29,7 @@ CREATE TABLE participants (
   software_version TEXT NOT NULL DEFAULT '',
   software_checked_at TEXT,
   delivering_since TEXT, -- when the delivery first started; kept over pauses and a new Follow (ADR-0006 §4)
+  condition TEXT NOT NULL DEFAULT '', -- the participant's own condition (FR-232), as JSON; empty: none
   last_response_error TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -62,3 +63,13 @@ CREATE TABLE domain_blocks (
   reason TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ) STRICT;
+
+-- When a participant got or lost a condition of its own, and so moved to another group (ADR-0004 §1): the old group
+-- delivers what was taken before, the new one what was taken after.
+CREATE TABLE participant_moves (
+  host TEXT NOT NULL REFERENCES participants (host) ON DELETE CASCADE,
+  moved_at TEXT NOT NULL,
+  conditioned INTEGER NOT NULL, -- whether it has a condition after the move
+  PRIMARY KEY (host, moved_at)
+) STRICT;
+CREATE INDEX participant_moves_moved_at ON participant_moves (moved_at);

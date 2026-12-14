@@ -17,10 +17,13 @@ type Settings struct {
 	Condition filter.Condition // the relay's condition (FR-231), normalized
 	Retention time.Duration    // how long the log holds a record (ADR-0002 §8)
 	LogLimit  int64            // the size of the log at which the intake refuses with 503; 0 for none (ADR-0011 §4)
+	// AttributeRetention is how long the history of a post's hashtags and languages is kept (ADR-0008 §3).
+	AttributeRetention time.Duration
 }
 
-// DefaultSettings hold until the operator changes them: no condition, three days of the log, no limit.
-var DefaultSettings = Settings{Retention: 72 * time.Hour}
+// DefaultSettings hold until the operator changes them: no condition, three days of the log, no limit, thirty days
+// of the history of posts.
+var DefaultSettings = Settings{Retention: 72 * time.Hour, AttributeRetention: 30 * 24 * time.Hour}
 
 // Claimed is what a claim of an activity found.
 type Claimed int

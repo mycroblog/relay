@@ -46,7 +46,8 @@ func (s IntakeStore) Settings(ctx context.Context) (app.Settings, error) {
 	if err := json.Unmarshal([]byte(r.Condition), &c); err != nil {
 		return app.Settings{}, err
 	}
-	return app.Settings{Condition: c, Retention: time.Duration(r.RetentionSeconds) * time.Second, LogLimit: r.LogLimit}, nil
+	return app.Settings{Condition: c, Retention: time.Duration(r.RetentionSeconds) * time.Second, LogLimit: r.LogLimit,
+		AttributeRetention: time.Duration(r.AttributeRetentionSeconds) * time.Second}, nil
 }
 
 // PutSettings implements app.Store.
@@ -55,7 +56,8 @@ func (s IntakeStore) PutSettings(ctx context.Context, v app.Settings) error {
 	if err != nil {
 		return err
 	}
-	return s.qw().PutSettings(ctx, intakegen.PutSettingsParams{Condition: string(c), RetentionSeconds: int64(v.Retention / time.Second), LogLimit: v.LogLimit})
+	return s.qw().PutSettings(ctx, intakegen.PutSettingsParams{Condition: string(c), RetentionSeconds: int64(v.Retention / time.Second), LogLimit: v.LogLimit,
+		AttributeRetentionSeconds: int64(v.AttributeRetention / time.Second)})
 }
 
 // Claim implements app.Store. The write connection makes the hold and the look at the state one step.

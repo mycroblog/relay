@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mycroblog/relay/internal/app/outbound"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
@@ -136,6 +137,22 @@ func (s *Service) Resume(ctx context.Context, host string) (participation.Partic
 		next, err := participation.Resume(p)
 		return next, nil, err
 	}))
+}
+
+// SetCondition puts a participant's own condition on the posts it takes (FR-232). It applies to what is sent from
+// then on (ADR-0008 §5); an empty condition takes it away.
+func (s *Service) SetCondition(ctx context.Context, host string, c filter.Condition) error {
+	found, err := s.Store.SetCondition(ctx, host, c.Normalized())
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrUnknown
+	}
+	if s.Changed != nil {
+		s.Changed()
+	}
+	return nil
 }
 
 // Block blocks a domain and its subdomains, and refuses the participants under it (ADR-0006 §3).

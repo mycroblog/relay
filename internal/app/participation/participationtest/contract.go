@@ -10,6 +10,7 @@ import (
 	"time"
 
 	app "github.com/mycroblog/relay/internal/app/participation"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
@@ -20,6 +21,7 @@ func Store(t *testing.T, s app.Store) {
 	t.Run("responses", func(t *testing.T) { responses(t, s) })
 	t.Run("blocks", func(t *testing.T) { blocks(t, s) })
 	t.Run("software", func(t *testing.T) { software(t, s) })
+	t.Run("conditions", func(t *testing.T) { conditions(t, s) })
 }
 
 func settings(t *testing.T, s app.Store) {
@@ -309,3 +311,89 @@ func since(t *testing.T, s app.Store) {
 	}
 	drain(t, s)
 }
+
+// conditions checks a participant's own condition, and the moves recorded when it gets or loses one while the
+// delivery goes to it.
+func conditions(t *testing.T, s app.Store) {
+	ctx := t.Context()
+	const host = "cond.example"
+	if found, err := s.SetCondition(ctx, host, filter.Condition{}); found || err != nil {
+		t.Fatal(found, err)
+	}
+	join(t, s, host, "")
+	deliver := func(d participation.Delivery) {
+		t.Helper()
+		if _, err := s.Update(ctx, host, 0, func(cur *participation.Participant) (participation.Participant, []participation.Response, error) {
+			next := *cur
+			next.Approval, next.Delivery = participation.Accepted, d
+			if d == participation.NotDelivering {
+				next.Approval = participation.Left
+			}
+			return next, nil, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func() app.Record {
+		t.Helper()
+		r, found, err := s.Participant(ctx, host)
+		if err != nil || !found {
+			t.Fatal(found, err)
+		}
+		return r
+	}
+	tags := filter.Condition{IncludeTags: []string{"go"}, RejectUnlabeled: true}.Normalized()
+	// Before the delivery starts, a condition moves nothing.
+	deliver(participation.AwaitingAccept)
+	if found, err := s.SetCondition(ctx, host, tags); !found || err != nil {
+		t.Fatal(found, err)
+	}
+	if r := get(); fmt.Sprint(r.Condition) != fmt.Sprint(tags) || len(r.Moves) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	// Once it does, getting or losing one is a move; changing one is not.
+	deliver(participation.Delivering)
+	if err := ignoreFound(s.SetCondition(ctx, host, filter.Condition{})); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := ignoreFound(s.SetCondition(ctx, host, tags)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := ignoreFound(s.SetCondition(ctx, host, filter.Condition{ExcludeLangs: []string{"ja"}})); err != nil {
+		t.Fatal(err)
+	}
+	r := get()
+	if r.Condition.ExcludeLangs[0] != "ja" || len(r.Moves) != 2 || r.Moves[0].Conditioned || !r.Moves[1].Conditioned ||
+		!r.Moves[0].At.Before(r.Moves[1].At) || r.Moves[0].At.Before(r.DeliveringSince) {
+		t.Fatalf("%+v", r)
+	}
+	all, err := s.Participants(ctx, participation.Accepted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range all {
+		if p.Host == host && len(p.Moves) != 2 {
+			t.Fatalf("%+v", p)
+		}
+	}
+	// Old moves are forgotten.
+	if err := s.ForgetMoves(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if len(get().Moves) != 2 {
+		t.Fatal("forgot recent moves")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := s.ForgetMoves(ctx, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if r := get(); len(r.Moves) != 0 || r.Condition.Empty() {
+		t.Fatalf("%+v", r)
+	}
+	deliver(participation.NotDelivering)
+	drain(t, s)
+}
+
+func ignoreFound(_ bool, err error) error { return err }

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/mycroblog/relay/internal/domain/delivery"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
 // detached delivers to the group's participants that are out of it, from their own positions up to the group's,
@@ -48,6 +49,9 @@ func (r *round) detached(ctx context.Context) (bool, error) {
 		starts[host] = map[int]int64{}
 		var js []*job
 		for _, p := range slices.Sorted(maps.Keys(d.Positions)) {
+			if _, ok := r.held[host][p]; ok {
+				continue // the group it came from is not through what was taken before it came
+			}
 			at, group := d.Positions[p], r.state.Positions[p]
 			if at >= group {
 				rejoin(&progress, host, p)
@@ -55,6 +59,9 @@ func (r *round) detached(ctx context.Context) (bool, error) {
 			}
 			recs, err := r.w.Log.Read(ctx, p, at, int(min(int64(r.perPartition()), group-at)))
 			if err != nil {
+				return false, err
+			}
+			if err := r.readFacts(ctx, map[int][]kernel.Record{p: recs}); err != nil {
 				return false, err
 			}
 			next := group
@@ -105,7 +112,7 @@ func (r *round) detached(ctx context.Context) (bool, error) {
 	wg.Wait()
 	for _, pl := range plans {
 		host := pl.target.Host
-		r.settle(&progress, host, pl.jobs, failures[host], func(p int) int64 { return starts[host][p] }, true)
+		r.settle(&progress, host, pl.jobs, failures[host], func(p int) int64 { return starts[host][p] }, true, false)
 	}
 	// Back in the group where it caught up; positions that did not move need no writing.
 	for host, parts := range progress.Detached {

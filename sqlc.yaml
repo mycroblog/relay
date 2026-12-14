@@ -17,6 +17,7 @@ sql:
       - schema/30-intake/postgres.sql
       - schema/40-log/postgres.sql
       - schema/50-delivery/postgres.sql
+      - schema/60-attribute/postgres.sql
     queries: queries/postgres/platform
     gen:
       go: &postgres-go
@@ -37,6 +38,7 @@ sql:
       - schema/30-intake/sqlite.sql
       - schema/40-log/sqlite.sql
       - schema/50-delivery/sqlite.sql
+      - schema/60-attribute/sqlite.sql
     queries: queries/sqlite/platform
     gen:
       go: &sqlite-go
@@ -136,3 +138,23 @@ sql:
         <<: *sqlite-go
         package: deliverygen
         out: internal/adapter/db/sqlite/deliverygen
+
+  - name: postgres-attribute
+    engine: postgresql
+    schema: *postgres-schema
+    queries: queries/postgres/attribute
+    gen:
+      go:
+        <<: *postgres-go
+        package: attributegen
+        out: internal/adapter/db/postgres/attributegen
+
+  - name: sqlite-attribute
+    engine: sqlite
+    schema: *sqlite-schema
+    queries: queries/sqlite/attribute
+    gen:
+      go:
+        <<: *sqlite-go
+        package: attributegen
+        out: internal/adapter/db/sqlite/attributegen

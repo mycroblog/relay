@@ -12,6 +12,7 @@ const (
 	Records       Topic = "records"       // a record was taken into the log: one worker delivers it
 	Responses     Topic = "responses"     // a response to a participant was reserved
 	Participation Topic = "participation" // the participants changed: every process drops what it keeps of them
+	Attributes    Topic = "attributes"    // a record was taken into the log: one filler reads the attributes of its post
 )
 
 // Bell wakes and tells.

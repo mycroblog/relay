@@ -379,6 +379,22 @@ func (q *Queries) ExceptionsIn(ctx context.Context, arg ExceptionsInParams) ([]D
 	return items, nil
 }
 
+const fallDetached = `-- name: FallDetached :exec
+INSERT INTO delivery_detached (host, partition, position) VALUES (?1, ?2, ?3)
+ON CONFLICT (host, partition) DO UPDATE SET position = min(delivery_detached.position, excluded.position)
+`
+
+type FallDetachedParams struct {
+	Host      string
+	Partition int64
+	Position  int64
+}
+
+func (q *Queries) FallDetached(ctx context.Context, arg FallDetachedParams) error {
+	_, err := q.db.ExecContext(ctx, fallDetached, arg.Host, arg.Partition, arg.Position)
+	return err
+}
+
 const finishReservation = `-- name: FinishReservation :exec
 DELETE FROM delivery_reservations WHERE host = ?1 AND partition = ?2 AND position = ?3 AND token = ?4
 `

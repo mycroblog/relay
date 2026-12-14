@@ -25,7 +25,14 @@ type Participant struct {
 	SoftwareVersion   string
 	SoftwareCheckedAt sql.NullString
 	DeliveringSince   sql.NullString
+	Condition         string
 	LastResponseError string
 	CreatedAt         string
 	UpdatedAt         string
+}
+
+type ParticipantMove struct {
+	Host        string
+	MovedAt     string
+	Conditioned int64
 }

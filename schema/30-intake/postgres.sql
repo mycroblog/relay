@@ -7,6 +7,7 @@ CREATE TABLE intake_settings (
   condition text NOT NULL,          -- the relay's condition (FR-231), as JSON
   retention_seconds bigint NOT NULL CHECK (retention_seconds > 0), -- of the log (ADR-0002 §8)
   log_limit bigint NOT NULL CHECK (log_limit >= 0), -- bytes; 0: none (ADR-0011 §4)
+  attribute_retention_seconds bigint NOT NULL DEFAULT 2592000 CHECK (attribute_retention_seconds > 0), -- of the history of posts (ADR-0008 §3)
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 

@@ -182,10 +182,20 @@ func (s DeliveryStore) Commit(ctx context.Context, l app.Lease, p app.Progress, 
 				if err := q.SetJoined(ctx, deliverygen.SetJoinedParams{Host: host, Partition: int64(part), Since: formatTime(j.Since)}); err != nil {
 					return err
 				}
+				if j.Keep {
+					continue
+				}
 				if err := q.DropDetached(ctx, deliverygen.DropDetachedParams{Host: host, Partition: int64(part)}); err != nil {
 					return err
 				}
 				if err := q.DropExceptions(ctx, deliverygen.DropExceptionsParams{Host: host, Partition: int64(part), Position: math.MaxInt64}); err != nil {
+					return err
+				}
+			}
+		}
+		for host, parts := range p.Fallen {
+			for part, at := range parts {
+				if err := q.FallDetached(ctx, deliverygen.FallDetachedParams{Host: host, Partition: int64(part), Position: at}); err != nil {
 					return err
 				}
 			}

@@ -67,6 +67,10 @@ SELECT host, partition, position FROM delivery_exceptions WHERE partition BETWEE
 INSERT INTO delivery_detached (host, partition, position) VALUES (@host, @partition, @position)
 ON CONFLICT (host, partition) DO UPDATE SET position = excluded.position;
 
+-- name: FallDetached :exec
+INSERT INTO delivery_detached (host, partition, position) VALUES (@host, @partition, @position)
+ON CONFLICT (host, partition) DO UPDATE SET position = LEAST(delivery_detached.position, excluded.position);
+
 -- name: DropDetached :exec
 DELETE FROM delivery_detached WHERE host = @host AND partition = @partition;
 

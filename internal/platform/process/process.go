@@ -88,6 +88,7 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		workers.Go(func() { m.software.Run(work) })
 		workers.Go(func() { m.patrol.Run(work) })
 		workers.Go(func() { m.rotation.Run(work) })
+		workers.Go(func() { m.filler.Run(work, m.bell.Woken(wake.Attributes)) })
 		workers.Go(func() {
 			for range m.bell.Told(wake.Participation, work.Done()) {
 				m.directory.Drop()

@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mycroblog/relay/internal/adapter/db/postgres/participationgen"
 	app "github.com/mycroblog/relay/internal/app/participation"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
@@ -48,7 +50,7 @@ func (s ParticipationStore) PutSettings(ctx context.Context, v app.Settings) err
 	return s.q().PutSettings(ctx, participationgen.PutSettingsParams{JoinMode: string(v.JoinMode), DisplayName: v.DisplayName, Summary: v.Summary})
 }
 
-func record(r participationgen.Participant) app.Record {
+func record(r participationgen.Participant) (app.Record, error) {
 	p := participation.Participant{
 		Host: r.Host, Actor: r.Actor, Inbox: r.Inbox, Method: participation.Method(r.Method), FollowID: r.FollowID,
 		Follow: r.FollowActivity, Approval: participation.Approval(r.Approval), Delivery: participation.Delivery(r.Delivery),
@@ -57,8 +59,77 @@ func record(r participationgen.Participant) app.Record {
 	if r.FollowBackID != "" {
 		p.FollowBack = &participation.FollowBack{ID: r.FollowBackID, State: r.FollowBackState}
 	}
+	cond, err := conditionOf(r.Condition)
 	return app.Record{Participant: p, Software: app.Software{Name: r.SoftwareName, Version: r.SoftwareVersion},
-		LastResponseError: r.LastResponseError, CreatedAt: r.CreatedAt.UTC(), DeliveringSince: r.DeliveringSince.Time.UTC()}
+		LastResponseError: r.LastResponseError, CreatedAt: r.CreatedAt.UTC(), DeliveringSince: r.DeliveringSince.Time.UTC(),
+		Condition: cond}, err
+}
+
+func conditionOf(s string) (filter.Condition, error) {
+	var c filter.Condition
+	if s == "" {
+		return c, nil
+	}
+	err := json.Unmarshal([]byte(s), &c)
+	return c, err
+}
+
+func conditionText(c filter.Condition) (string, error) {
+	if c.Empty() {
+		return "", nil
+	}
+	b, err := json.Marshal(c)
+	return string(b), err
+}
+
+// moves returns every participant's moves, oldest first.
+func (s ParticipationStore) moves(ctx context.Context) (map[string][]app.Move, error) {
+	rows, err := s.q().Moves(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]app.Move{}
+	for _, r := range rows {
+		out[r.Host] = append(out[r.Host], app.Move{At: r.MovedAt.UTC(), Conditioned: r.Conditioned})
+	}
+	return out, nil
+}
+
+// SetCondition implements app.Store.
+func (s ParticipationStore) SetCondition(ctx context.Context, host string, c filter.Condition) (bool, error) {
+	text, err := conditionText(c)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	err = s.inTx(ctx, func(q *participationgen.Queries) error {
+		r, err := q.LockParticipant(ctx, host)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		was, err := conditionOf(r.Condition)
+		if err != nil {
+			return err
+		}
+		if err := q.SetCondition(ctx, participationgen.SetConditionParams{Condition: text, Host: host}); err != nil {
+			return err
+		}
+		if was.Empty() == c.Empty() || !r.DeliveringSince.Valid {
+			return nil
+		}
+		return q.AddMove(ctx, participationgen.AddMoveParams{Host: host, Conditioned: !c.Empty()})
+	})
+	return found, err
+}
+
+// ForgetMoves implements app.Store.
+func (s ParticipationStore) ForgetMoves(ctx context.Context, age time.Duration) error {
+	_, err := s.q().ForgetMoves(ctx, age.Seconds())
+	return err
 }
 
 func putParams(p participation.Participant) participationgen.PutParticipantParams {
@@ -81,7 +152,13 @@ func (s ParticipationStore) Participant(ctx context.Context, host string) (app.R
 	if err != nil {
 		return app.Record{}, false, err
 	}
-	return record(r), true, nil
+	rec, err := record(r)
+	if err != nil {
+		return app.Record{}, false, err
+	}
+	moves, err := s.moves(ctx)
+	rec.Moves = moves[host]
+	return rec, err == nil, err
 }
 
 // Participants implements app.Store.
@@ -90,9 +167,16 @@ func (s ParticipationStore) Participants(ctx context.Context, approval participa
 	if err != nil {
 		return nil, err
 	}
+	moves, err := s.moves(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]app.Record, len(rows))
 	for i, r := range rows {
-		out[i] = record(r)
+		if out[i], err = record(r); err != nil {
+			return nil, err
+		}
+		out[i].Moves = moves[r.Host]
 	}
 	return out, nil
 }
@@ -109,8 +193,11 @@ func (s ParticipationStore) Update(ctx context.Context, host string, delay time.
 		case err != nil:
 			return err
 		default:
-			p := record(r).Participant
-			cur = &p
+			rec, err := record(r)
+			if err != nil {
+				return err
+			}
+			cur = &rec.Participant
 		}
 		var rs []participation.Response
 		next, rs, err = change(cur)
@@ -179,7 +266,11 @@ func (s ParticipationStore) Complete(ctx context.Context, r app.Reserved, delive
 			return nil
 		}
 		if delivered {
-			if err := q.PutParticipant(ctx, putParams(participation.Delivered(record(row).Participant, r.Response))); err != nil {
+			rec, err := record(row)
+			if err != nil {
+				return err
+			}
+			if err := q.PutParticipant(ctx, putParams(participation.Delivered(rec.Participant, r.Response))); err != nil {
 				return err
 			}
 		}

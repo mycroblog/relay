@@ -139,19 +139,26 @@ func (q *Queries) Marks(ctx context.Context, arg MarksParams) ([]MarksRow, error
 }
 
 const putSettings = `-- name: PutSettings :exec
-INSERT INTO intake_settings (id, condition, retention_seconds, log_limit) VALUES (1, ?1, ?2, ?3)
+INSERT INTO intake_settings (id, condition, retention_seconds, log_limit, attribute_retention_seconds)
+VALUES (1, ?1, ?2, ?3, ?4)
 ON CONFLICT (id) DO UPDATE SET condition = excluded.condition, retention_seconds = excluded.retention_seconds,
-  log_limit = excluded.log_limit, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  log_limit = excluded.log_limit, attribute_retention_seconds = excluded.attribute_retention_seconds, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 `
 
 type PutSettingsParams struct {
-	Condition        string
-	RetentionSeconds int64
-	LogLimit         int64
+	Condition                 string
+	RetentionSeconds          int64
+	LogLimit                  int64
+	AttributeRetentionSeconds int64
 }
 
 func (q *Queries) PutSettings(ctx context.Context, arg PutSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, putSettings, arg.Condition, arg.RetentionSeconds, arg.LogLimit)
+	_, err := q.db.ExecContext(ctx, putSettings,
+		arg.Condition,
+		arg.RetentionSeconds,
+		arg.LogLimit,
+		arg.AttributeRetentionSeconds,
+	)
 	return err
 }
 
@@ -171,20 +178,26 @@ func (q *Queries) ReleaseActivity(ctx context.Context, arg ReleaseActivityParams
 
 const settings = `-- name: Settings :one
 
-SELECT condition, retention_seconds, log_limit FROM intake_settings WHERE id = 1
+SELECT condition, retention_seconds, log_limit, attribute_retention_seconds FROM intake_settings WHERE id = 1
 `
 
 type SettingsRow struct {
-	Condition        string
-	RetentionSeconds int64
-	LogLimit         int64
+	Condition                 string
+	RetentionSeconds          int64
+	LogLimit                  int64
+	AttributeRetentionSeconds int64
 }
 
 // SPDX-License-Identifier: AGPL-3.0-only
 func (q *Queries) Settings(ctx context.Context) (SettingsRow, error) {
 	row := q.db.QueryRowContext(ctx, settings)
 	var i SettingsRow
-	err := row.Scan(&i.Condition, &i.RetentionSeconds, &i.LogLimit)
+	err := row.Scan(
+		&i.Condition,
+		&i.RetentionSeconds,
+		&i.LogLimit,
+		&i.AttributeRetentionSeconds,
+	)
 	return i, err
 }
 

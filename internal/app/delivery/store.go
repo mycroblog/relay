@@ -129,7 +129,10 @@ type Progress struct {
 	Positions map[int]int64
 	// Detached are the new positions of participants out of the group, by host and partition: a new row puts a
 	// participant out. Exceptions add to its exceptions; those up to its position are dropped.
-	Detached   map[string]map[int]int64
+	Detached map[string]map[int]int64
+	// Fallen put participants out where they fell behind, by host and partition: where one is out already, the
+	// lower position stays. Two groups may put a participant out at once while it moves between them.
+	Fallen     map[string]map[int]int64
 	Exceptions map[string][]Ref
 	// Rejoined are the participants back in the group in the given partitions.
 	Rejoined     map[string][]int
@@ -143,11 +146,13 @@ type Progress struct {
 type Join struct {
 	Since      time.Time
 	Partitions []int
+	// Keep tells that it came from another group: where it is out, it stays out from where it was.
+	Keep bool
 }
 
 // Empty reports whether there is nothing to keep.
 func (p *Progress) Empty() bool {
-	return len(p.Joined) == 0 && len(p.Positions) == 0 && len(p.Detached) == 0 && len(p.Exceptions) == 0 && len(p.Rejoined) == 0 &&
+	return len(p.Joined) == 0 && len(p.Positions) == 0 && len(p.Detached) == 0 && len(p.Fallen) == 0 && len(p.Exceptions) == 0 && len(p.Rejoined) == 0 &&
 		len(p.Reservations) == 0 && len(p.GivenUp) == 0 && len(p.Tallies) == 0 && len(p.Unwell) == 0
 }
 

@@ -27,7 +27,14 @@ type Participant struct {
 	SoftwareVersion   string
 	SoftwareCheckedAt pgtype.Timestamptz
 	DeliveringSince   pgtype.Timestamptz
+	Condition         string
 	LastResponseError string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+}
+
+type ParticipantMove struct {
+	Host        string
+	MovedAt     time.Time
+	Conditioned bool
 }

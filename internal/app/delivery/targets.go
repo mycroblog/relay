@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mycroblog/relay/internal/domain/delivery"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 )
 
 // Target is a participant as the delivery sees it. The delivery looks at the participation when it sends, not when
@@ -22,15 +23,84 @@ type Target struct {
 	// Sending tells that the delivery goes now; a member that does not take it is out of the group and keeps its
 	// position until it does (ADR-0004 §4).
 	Sending bool
-	// Conditioned tells that it has a condition of its own (ADR-0008), which puts it in another group.
-	Conditioned bool
+	// Condition is its own condition (ADR-0008), normalized: one puts it in another group.
+	Condition filter.Condition
+	// Moves are when it got or lost a condition since its delivery started, oldest first (ADR-0004 §1).
+	Moves []Move
+}
+
+// Move is when a target got or lost a condition of its own, and so moved to another group.
+type Move struct {
+	At          time.Time
+	Conditioned bool // after the move
 }
 
 // Member reports whether the target is in a group.
 func (t Target) Member() bool { return !t.Since.IsZero() }
 
+// Conditioned reports whether it has a condition of its own.
+func (t Target) Conditioned() bool { return !t.Condition.Empty() }
+
 // Group returns the target's group.
-func (t Target) Group() int { return delivery.GroupOf(t.Host, t.Conditioned) }
+func (t Target) Group() int { return delivery.GroupOf(t.Host, t.Conditioned()) }
+
+// moves returns the moves since the delivery to it started.
+func (t Target) moves() []Move {
+	i := 0
+	for i < len(t.Moves) && t.Moves[i].At.Before(t.Since) {
+		i++
+	}
+	return t.Moves[i:]
+}
+
+// GroupAt returns the group that delivers to it what was taken at the time: the records are split between the
+// groups it was in by the time they were taken (ADR-0004 §1).
+func (t Target) GroupAt(at time.Time) int {
+	ms := t.moves()
+	if len(ms) == 0 {
+		return t.Group()
+	}
+	conditioned := !ms[0].Conditioned
+	for _, m := range ms {
+		if m.At.After(at) {
+			break
+		}
+		conditioned = m.Conditioned
+	}
+	return delivery.GroupOf(t.Host, conditioned)
+}
+
+// Joined returns when it entered the group it is in now.
+func (t Target) Joined() time.Time {
+	if ms := t.moves(); len(ms) > 0 {
+		return ms[len(ms)-1].At
+	}
+	return t.Since
+}
+
+// serves reports whether the group delivers to the target: it is in it, or was since the delivery to it
+// started and may still have records of that time to get.
+func (t Target) serves(group int) bool {
+	if !t.Member() {
+		return false
+	}
+	if t.Group() == group {
+		return true
+	}
+	ms := t.moves()
+	if len(ms) == 0 {
+		return false
+	}
+	if delivery.GroupOf(t.Host, !ms[0].Conditioned) == group {
+		return true
+	}
+	for _, m := range ms {
+		if delivery.GroupOf(t.Host, m.Conditioned) == group {
+			return true
+		}
+	}
+	return false
+}
 
 // Targets are the participants, by host: those that take the delivery and those that only send.
 type Targets map[string]Target
@@ -40,6 +110,17 @@ func (ts Targets) Members(group int) []Target {
 	var out []Target
 	for _, t := range ts {
 		if t.Member() && t.Group() == group {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Serving returns the targets that a group delivers to: its members, and those that left it for another group.
+func (ts Targets) Serving(group int) []Target {
+	var out []Target
+	for _, t := range ts {
+		if t.serves(group) {
 			out = append(out, t)
 		}
 	}

@@ -1,12 +1,13 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 
 -- name: Settings :one
-SELECT condition, retention_seconds, log_limit FROM intake_settings WHERE id = 1;
+SELECT condition, retention_seconds, log_limit, attribute_retention_seconds FROM intake_settings WHERE id = 1;
 
 -- name: PutSettings :exec
-INSERT INTO intake_settings (id, condition, retention_seconds, log_limit) VALUES (1, @condition, @retention_seconds, @log_limit)
+INSERT INTO intake_settings (id, condition, retention_seconds, log_limit, attribute_retention_seconds)
+VALUES (1, @condition, @retention_seconds, @log_limit, @attribute_retention_seconds)
 ON CONFLICT (id) DO UPDATE SET condition = EXCLUDED.condition, retention_seconds = EXCLUDED.retention_seconds,
-  log_limit = EXCLUDED.log_limit, updated_at = now();
+  log_limit = EXCLUDED.log_limit, attribute_retention_seconds = EXCLUDED.attribute_retention_seconds, updated_at = now();
 
 -- name: HoldActivity :many
 -- Holds an activity that no one holds and that was not taken, or whose row expired. No row: it is held or taken.

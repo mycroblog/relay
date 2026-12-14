@@ -16,7 +16,7 @@ func sqliteDelivery(t *testing.T) deliverytest.Env {
 	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 		t.Fatal(err)
 	}
-	return deliverytest.Env{Store: d.Delivery(), Log: d.Log(), Rewind: func(t *testing.T, by time.Duration) {
+	return deliverytest.Env{Store: d.Delivery(), Log: d.Log(), Attributes: d.Attribute(), Rewind: func(t *testing.T, by time.Duration) {
 		back := func(col string) string {
 			return fmt.Sprintf("%s = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', %s, '-%.3f seconds')", col, col, by.Seconds())
 		}
@@ -36,7 +36,7 @@ func postgresDelivery(t *testing.T) deliverytest.Env {
 	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 		t.Fatal(err)
 	}
-	return deliverytest.Env{Store: d.Delivery(), Log: d.Log(), Rewind: func(t *testing.T, by time.Duration) {
+	return deliverytest.Env{Store: d.Delivery(), Log: d.Log(), Attributes: d.Attribute(), Rewind: func(t *testing.T, by time.Duration) {
 		for _, q := range []string{
 			"UPDATE delivery_receivers SET next_try_at = next_try_at - make_interval(secs => $1), probing_until = probing_until - make_interval(secs => $1)",
 			"UPDATE delivery_reservations SET send_at = send_at - make_interval(secs => $1)",

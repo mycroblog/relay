@@ -21,7 +21,12 @@ type Patrol struct {
 	Log       recordlog.Log
 	Targets   func(ctx context.Context) (Targets, error)
 	Retention func(ctx context.Context) (time.Duration, error)
-	Logger    *slog.Logger
+	// Filled returns how far the attributes of the posts were read: the log is not trimmed past it before the
+	// retention ends (ADR-0008 §4).
+	Filled func(ctx context.Context) (map[int]int64, error)
+	// Sweeps remove what else has expired: the history of posts, the moves between groups.
+	Sweeps []func(ctx context.Context) error
+	Logger *slog.Logger
 }
 
 // Run goes round until ctx ends.
@@ -40,12 +45,20 @@ func (p *Patrol) Run(ctx context.Context) {
 	}
 }
 
-// Once trims the log and forgets who left.
+// Once trims the log, forgets who left, and sweeps.
 func (p *Patrol) Once(ctx context.Context) error {
 	if err := p.trim(ctx); err != nil {
 		return err
 	}
-	return p.forget(ctx)
+	if err := p.forget(ctx); err != nil {
+		return err
+	}
+	for _, sweep := range p.Sweeps {
+		if err := sweep(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // trim removes what every group, participant out of its group and reservation has done with, and what is older
@@ -59,12 +72,16 @@ func (p *Patrol) trim(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	filled, err := p.Filled(ctx)
+	if err != nil {
+		return err
+	}
 	for part := range kernel.Partitions {
 		cut, err := p.Log.Expired(ctx, part, retention)
 		if err != nil {
 			return err
 		}
-		through := max(floors[part], cut)
+		through := max(min(floors[part], filled[part]), cut)
 		if through <= 0 {
 			continue
 		}

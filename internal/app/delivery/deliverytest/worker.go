@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mycroblog/relay/internal/app/attribute"
 	app "github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/app/outbound"
 	"github.com/mycroblog/relay/internal/domain/delivery"
 	"github.com/mycroblog/relay/internal/domain/kernel"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 )
 
 // Worker checks the delivery on a real store and log, on a new database for each part.
@@ -27,6 +29,7 @@ func Worker(t *testing.T, open func(t *testing.T) Env) {
 	for name, f := range map[string]func(*testing.T, *bench){
 		"order": order, "not well": notWell, "refused": refused, "pause": autoPause, "stuck": stuck,
 		"reservation": reservation, "paused": paused, "retention": retention, "since": since,
+		"conditions": conditions, "edits": edits, "relay condition": relayConditioned, "unknown": unknown, "moves": moves,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -44,6 +47,7 @@ type bench struct {
 	worker   *app.Worker
 	reserver *app.Reserver
 	patrol   *app.Patrol
+	filler   *attribute.Filler
 
 	mu        sync.Mutex
 	targets   app.Targets
@@ -52,6 +56,9 @@ type bench struct {
 	tries     map[string]int
 	paused    []string
 	retention time.Duration
+	condition filter.Condition    // the relay's
+	fetched   map[string][]string // the hashtags of the posts that fetches find, by URI; others fail
+	clock     time.Duration       // how far the worker's clock is ahead
 }
 
 func newBench(t *testing.T, e Env) *bench {
@@ -79,10 +86,58 @@ func newBench(t *testing.T, e Env) *bench {
 		Relay:  delivery.Relay{Actor: "https://relay.example/actor", Followers: "https://relay.example/followers", Host: "relay.example"},
 		Pause:  b.pause,
 		Logger: logger, Retention: retention,
+		Condition: func(context.Context) (filter.Condition, error) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			return b.condition.Normalized(), nil
+		},
+		Attributes: e.Attributes,
+		Now: func() time.Time {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			return time.Now().Add(b.clock)
+		},
 	}
 	b.reserver = &app.Reserver{Worker: b.worker}
-	b.patrol = &app.Patrol{Store: e.Store, Log: e.Log, Targets: targets, Retention: retention, Logger: logger}
+	b.patrol = &app.Patrol{Store: e.Store, Log: e.Log, Targets: targets, Retention: retention, Filled: e.Attributes.Filled, Logger: logger}
+	b.filler = &attribute.Filler{Store: e.Attributes, Log: e.Log, Logger: logger,
+		Fetch: func(_ context.Context, uri string) ([]byte, error) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			tags, ok := b.fetched[uri]
+			if !ok {
+				return nil, fmt.Errorf("%s: not found", uri)
+			}
+			return json.Marshal(note(uri, tags))
+		},
+		InUse:     func(context.Context) (bool, error) { return true, nil },
+		Retention: func(context.Context) (time.Duration, error) { return time.Hour, nil },
+	}
 	return b
+}
+
+// note is a post with hashtags.
+func note(uri string, tags []string) map[string]any {
+	var ts []map[string]string
+	for _, tag := range tags {
+		ts = append(ts, map[string]string{"type": "Hashtag", "name": "#" + tag})
+	}
+	return map[string]any{"id": uri, "type": "Note", "tag": ts}
+}
+
+// fill reads the attributes of every post in the log.
+func (b *bench) fill(t *testing.T) {
+	t.Helper()
+	for range 100 {
+		moved, err := b.filler.Once(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !moved {
+			return
+		}
+	}
+	t.Fatal("the filler does not settle")
 }
 
 type writer struct{ t *testing.T }

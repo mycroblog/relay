@@ -10,6 +10,7 @@ import (
 
 	"github.com/mycroblog/relay/internal/domain/delivery"
 	"github.com/mycroblog/relay/internal/domain/kernel"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 )
 
 var (
@@ -187,6 +188,38 @@ func TestBackoff(t *testing.T) {
 	} {
 		if got := delivery.Backoff(c.failures, c.retryAfter); got != c.want {
 			t.Errorf("%d %v: %v", c.failures, c.retryAfter, got)
+		}
+	}
+}
+
+func TestAdmits(t *testing.T) {
+	tags := filter.Condition{IncludeTags: []string{"go"}}.Normalized()
+	goPost := filter.NewAttributes([]string{"#Go"}, []string{"en"})
+	other := filter.NewAttributes([]string{"rust"}, nil)
+	for _, c := range []struct {
+		name string
+		cond filter.Condition
+		kind kernel.Kind
+		f    delivery.Facts
+		want bool
+	}{
+		{"no condition", filter.Condition{}, kernel.Create, delivery.Facts{}, true},
+		{"matching post", tags, kernel.Create, delivery.Facts{Known: true, Attrs: goPost}, true},
+		{"other post", tags, kernel.Create, delivery.Facts{Known: true, Attrs: other}, false},
+		{"unknown post", tags, kernel.Boost, delivery.Facts{}, false},
+		{"edit into the condition", tags, kernel.Update, delivery.Facts{Known: true, Attrs: goPost, Before: &other}, true},
+		{"edit out of the condition", tags, kernel.Update, delivery.Facts{Known: true, Attrs: other, Before: &goPost}, true},
+		{"edit outside", tags, kernel.Update, delivery.Facts{Known: true, Attrs: other, Before: &other}, false},
+		{"edit without history", tags, kernel.Update, delivery.Facts{Known: true, Attrs: other}, false},
+		{"like of an unknown post", tags, kernel.Like, delivery.Facts{}, false},
+		{"pin of a matching post", tags, kernel.Pin, delivery.Facts{Known: true, Attrs: goPost}, true},
+		{"delete", tags, kernel.Delete, delivery.Facts{}, true},
+		{"unpin", tags, kernel.Unpin, delivery.Facts{}, true},
+		{"undo", tags, kernel.Undo, delivery.Facts{}, true},
+		{"author update", tags, kernel.ActorUpdate, delivery.Facts{}, true},
+	} {
+		if got := delivery.Admits(c.cond, c.kind, c.f); got != c.want {
+			t.Errorf("%s: %t", c.name, got)
 		}
 	}
 }

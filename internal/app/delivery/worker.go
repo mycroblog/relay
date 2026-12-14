@@ -43,7 +43,8 @@ func (w *Worker) Run(ctx context.Context, stop <-chan struct{}, bell wake.Bell) 
 	}
 }
 
-// Once takes one lease with work, if there is one, and delivers it. It reports whether that moved anything.
+// Once takes a lease with work, if there is one, and delivers it. A lease that moved nothing, as a group that waits
+// for the attributes of posts does, gives way to the next. It reports whether anything moved.
 func (w *Worker) Once(ctx context.Context, stop <-chan struct{}) (bool, error) {
 	ov, err := w.Store.Overview(ctx)
 	if err != nil {
@@ -64,8 +65,17 @@ func (w *Worker) Once(ctx context.Context, stop <-chan struct{}) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if ok {
-			return w.Round(ctx, stop, l)
+		if !ok {
+			continue
+		}
+		moved, err := w.Round(ctx, stop, l)
+		if moved || err != nil {
+			return moved, err
+		}
+		select {
+		case <-stop:
+			return false, nil
+		default:
 		}
 	}
 	return false, nil

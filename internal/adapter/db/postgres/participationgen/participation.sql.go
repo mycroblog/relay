@@ -25,6 +25,21 @@ func (q *Queries) AddBlock(ctx context.Context, arg AddBlockParams) error {
 	return err
 }
 
+const addMove = `-- name: AddMove :exec
+INSERT INTO participant_moves (host, moved_at, conditioned) VALUES ($1, now(), $2)
+ON CONFLICT (host, moved_at) DO UPDATE SET conditioned = excluded.conditioned
+`
+
+type AddMoveParams struct {
+	Host        string
+	Conditioned bool
+}
+
+func (q *Queries) AddMove(ctx context.Context, arg AddMoveParams) error {
+	_, err := q.db.Exec(ctx, addMove, arg.Host, arg.Conditioned)
+	return err
+}
+
 const blocks = `-- name: Blocks :many
 SELECT domain FROM domain_blocks ORDER BY domain
 `
@@ -132,8 +147,20 @@ func (q *Queries) DeleteResponse(ctx context.Context, arg DeleteResponseParams) 
 	return result.RowsAffected(), nil
 }
 
+const forgetMoves = `-- name: ForgetMoves :execrows
+DELETE FROM participant_moves WHERE moved_at < now() - make_interval(secs => $1::float8)
+`
+
+func (q *Queries) ForgetMoves(ctx context.Context, ageSeconds float64) (int64, error) {
+	result, err := q.db.Exec(ctx, forgetMoves, ageSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const lockParticipant = `-- name: LockParticipant :one
-SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, last_response_error, created_at, updated_at FROM participants WHERE host = $1 FOR UPDATE
+SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, condition, last_response_error, created_at, updated_at FROM participants WHERE host = $1 FOR UPDATE
 `
 
 func (q *Queries) LockParticipant(ctx context.Context, host string) (Participant, error) {
@@ -156,6 +183,7 @@ func (q *Queries) LockParticipant(ctx context.Context, host string) (Participant
 		&i.SoftwareVersion,
 		&i.SoftwareCheckedAt,
 		&i.DeliveringSince,
+		&i.Condition,
 		&i.LastResponseError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -163,8 +191,32 @@ func (q *Queries) LockParticipant(ctx context.Context, host string) (Participant
 	return i, err
 }
 
+const moves = `-- name: Moves :many
+SELECT host, moved_at, conditioned FROM participant_moves ORDER BY host, moved_at
+`
+
+func (q *Queries) Moves(ctx context.Context) ([]ParticipantMove, error) {
+	rows, err := q.db.Query(ctx, moves)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ParticipantMove{}
+	for rows.Next() {
+		var i ParticipantMove
+		if err := rows.Scan(&i.Host, &i.MovedAt, &i.Conditioned); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const participant = `-- name: Participant :one
-SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, last_response_error, created_at, updated_at FROM participants WHERE host = $1
+SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, condition, last_response_error, created_at, updated_at FROM participants WHERE host = $1
 `
 
 func (q *Queries) Participant(ctx context.Context, host string) (Participant, error) {
@@ -187,6 +239,7 @@ func (q *Queries) Participant(ctx context.Context, host string) (Participant, er
 		&i.SoftwareVersion,
 		&i.SoftwareCheckedAt,
 		&i.DeliveringSince,
+		&i.Condition,
 		&i.LastResponseError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -195,7 +248,7 @@ func (q *Queries) Participant(ctx context.Context, host string) (Participant, er
 }
 
 const participants = `-- name: Participants :many
-SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, last_response_error, created_at, updated_at FROM participants WHERE ($1::text = '' OR approval = $1) ORDER BY host
+SELECT host, actor, inbox, method, follow_id, follow_activity, approval, delivery, accept_delivered, follow_back_id, follow_back_state, version, software_name, software_version, software_checked_at, delivering_since, condition, last_response_error, created_at, updated_at FROM participants WHERE ($1::text = '' OR approval = $1) ORDER BY host
 `
 
 func (q *Queries) Participants(ctx context.Context, approval string) ([]Participant, error) {
@@ -224,6 +277,7 @@ func (q *Queries) Participants(ctx context.Context, approval string) ([]Particip
 			&i.SoftwareVersion,
 			&i.SoftwareCheckedAt,
 			&i.DeliveringSince,
+			&i.Condition,
 			&i.LastResponseError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -378,6 +432,20 @@ func (q *Queries) RetryResponse(ctx context.Context, arg RetryResponseParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setCondition = `-- name: SetCondition :exec
+UPDATE participants SET condition = $1, updated_at = now() WHERE host = $2
+`
+
+type SetConditionParams struct {
+	Condition string
+	Host      string
+}
+
+func (q *Queries) SetCondition(ctx context.Context, arg SetConditionParams) error {
+	_, err := q.db.Exec(ctx, setCondition, arg.Condition, arg.Host)
+	return err
 }
 
 const setLastResponseError = `-- name: SetLastResponseError :exec

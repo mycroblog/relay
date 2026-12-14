@@ -15,6 +15,7 @@ import (
 	limitsadapter "github.com/mycroblog/relay/internal/adapter/limits"
 	outboundadapter "github.com/mycroblog/relay/internal/adapter/outbound"
 	wakeadapter "github.com/mycroblog/relay/internal/adapter/wake"
+	"github.com/mycroblog/relay/internal/app/attribute"
 	"github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/app/intake"
 	"github.com/mycroblog/relay/internal/app/outbound"
@@ -24,6 +25,7 @@ import (
 	"github.com/mycroblog/relay/internal/app/wake"
 	deliverydomain "github.com/mycroblog/relay/internal/domain/delivery"
 	"github.com/mycroblog/relay/internal/domain/kernel"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	domain "github.com/mycroblog/relay/internal/domain/participation"
 	"github.com/mycroblog/relay/internal/domain/signature"
 	"github.com/mycroblog/relay/internal/interface/activitypub"
@@ -42,16 +44,19 @@ type stores struct {
 	log           recordlog.Log
 	delivery      delivery.Store
 	rotation      appsig.RotationStore
+	attribute     attribute.Store
 }
 
 func storesOf(db Database) (stores, error) {
 	switch d := db.(type) {
 	case pg:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation(),
+			attribute: d.Attribute()}, nil
 	case *sqlite.DB:
 		s := d.Signature()
-		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation()}, nil
+		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation(),
+			attribute: d.Attribute()}, nil
 	}
 	return stores{}, fmt.Errorf("process: a database of type %T", db)
 }
@@ -68,6 +73,7 @@ type modules struct {
 	worker    *delivery.Worker
 	reserver  *delivery.Reserver
 	patrol    *delivery.Patrol
+	filler    *attribute.Filler
 	rotation  *appsig.Rotation
 }
 
@@ -114,7 +120,10 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		Authors: func(ctx context.Context, body []byte, host string) kernel.Signatures {
 			return verify.VerifyAuthor(ctx, body, handler.Permit(host)).Signatures()
 		},
-		Wake: func() { bell.Wake(wake.Records) },
+		Wake: func() {
+			bell.Wake(wake.Records)
+			bell.Wake(wake.Attributes)
+		},
 	}
 	rotation.Actor = handler.ActorDocument
 	directory := &delivery.Directory{Load: targets(s.participation)}
@@ -130,6 +139,34 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 			return err
 		},
 		Retention: handler.Intake.Retention, Logger: log, Metrics: deliveryMetrics, Now: now,
+		Condition:  relayCondition(s.intake),
+		Attributes: s.attribute,
+	}
+	filler := &attribute.Filler{
+		Store: s.attribute, Log: s.log,
+		Fetch: func(ctx context.Context, uri string) ([]byte, error) {
+			d, err := fetcher.Fetch(ctx, uri)
+			return d.Body, err
+		},
+		InUse: func(ctx context.Context) (bool, error) {
+			c, err := relayCondition(s.intake)(ctx)
+			if err != nil || !c.Empty() {
+				return true, err
+			}
+			ts, err := directory.Targets(ctx)
+			for _, t := range ts {
+				if t.Member() && t.Conditioned() {
+					return true, err
+				}
+			}
+			return false, err
+		},
+		Retention: func(ctx context.Context) (time.Duration, error) {
+			st, err := s.intake.Settings(ctx)
+			return st.AttributeRetention, err
+		},
+		Filled: func() { bell.Wake(wake.Records) },
+		Logger: log,
 	}
 	return &modules{
 		client:   client,
@@ -143,9 +180,32 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		worker:    worker,
 		reserver:  &delivery.Reserver{Worker: worker},
 		patrol: &delivery.Patrol{Store: s.delivery, Log: s.log, Targets: directory.Targets,
-			Retention: handler.Intake.Retention, Logger: log},
+			Retention: handler.Intake.Retention, Filled: s.attribute.Filled, Logger: log,
+			Sweeps: []func(context.Context) error{
+				filler.Trim,
+				func(ctx context.Context) error {
+					// A move matters while the records taken before it may still be delivered.
+					keep, err := handler.Intake.Retention(ctx)
+					if err != nil {
+						return err
+					}
+					return s.participation.ForgetMoves(ctx, keep+movesMargin)
+				},
+			}},
+		filler:   filler,
 		rotation: rotation,
 	}, nil
+}
+
+// movesMargin is how long a move between groups is kept after the log's retention.
+const movesMargin = time.Hour
+
+// relayCondition reads the relay's condition (FR-231).
+func relayCondition(store intake.Store) func(context.Context) (filter.Condition, error) {
+	return func(ctx context.Context) (filter.Condition, error) {
+		st, err := store.Settings(ctx)
+		return st.Condition.Normalized(), err
+	}
 }
 
 // inboxes returns the participants that take the delivery, with their inboxes: those a change of keys tells.
@@ -173,6 +233,10 @@ func targets(store participation.Store) func(context.Context) (delivery.Targets,
 			t := delivery.Target{Host: r.Host, Inbox: r.Inbox, Caps: deliverydomain.CapabilitiesOf(r.Software.Name, r.Software.Version)}
 			if r.Approval == domain.Accepted {
 				t.Since, t.Sending = r.DeliveringSince, r.Delivery == domain.Delivering
+			}
+			t.Condition = r.Condition.Normalized()
+			for _, m := range r.Moves {
+				t.Moves = append(t.Moves, delivery.Move{At: m.At, Conditioned: m.Conditioned})
 			}
 			ts[r.Host] = t
 		}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite/participationgen"
 	app "github.com/mycroblog/relay/internal/app/participation"
+	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
@@ -85,8 +87,83 @@ func record(r participationgen.Participant) (app.Record, error) {
 			return app.Record{}, err
 		}
 	}
+	cond, err := conditionOf(r.Condition)
+	if err != nil {
+		return app.Record{}, err
+	}
 	return app.Record{Participant: p, Software: app.Software{Name: r.SoftwareName, Version: r.SoftwareVersion},
-		LastResponseError: r.LastResponseError, CreatedAt: created, DeliveringSince: since}, nil
+		LastResponseError: r.LastResponseError, CreatedAt: created, DeliveringSince: since, Condition: cond}, nil
+}
+
+func conditionOf(s string) (filter.Condition, error) {
+	var c filter.Condition
+	if s == "" {
+		return c, nil
+	}
+	err := json.Unmarshal([]byte(s), &c)
+	return c, err
+}
+
+func conditionText(c filter.Condition) (string, error) {
+	if c.Empty() {
+		return "", nil
+	}
+	b, err := json.Marshal(c)
+	return string(b), err
+}
+
+// moves returns every participant's moves, oldest first.
+func (s ParticipationStore) moves(ctx context.Context) (map[string][]app.Move, error) {
+	rows, err := s.q().Moves(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]app.Move{}
+	for _, r := range rows {
+		at, err := parseTime(r.MovedAt)
+		if err != nil {
+			return nil, err
+		}
+		out[r.Host] = append(out[r.Host], app.Move{At: at, Conditioned: r.Conditioned == 1})
+	}
+	return out, nil
+}
+
+// SetCondition implements app.Store.
+func (s ParticipationStore) SetCondition(ctx context.Context, host string, c filter.Condition) (bool, error) {
+	text, err := conditionText(c)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	err = s.inTx(ctx, func(q *participationgen.Queries) error {
+		r, err := q.Participant(ctx, host)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		was, err := conditionOf(r.Condition)
+		if err != nil {
+			return err
+		}
+		if err := q.SetCondition(ctx, participationgen.SetConditionParams{Condition: text, Host: host}); err != nil {
+			return err
+		}
+		if was.Empty() == c.Empty() || !r.DeliveringSince.Valid {
+			return nil
+		}
+		return q.AddMove(ctx, participationgen.AddMoveParams{Host: host, Conditioned: boolInt(!c.Empty())})
+	})
+	return found, err
+}
+
+// ForgetMoves implements app.Store.
+func (s ParticipationStore) ForgetMoves(ctx context.Context, age time.Duration) error {
+	_, err := s.qw().ForgetMoves(ctx, seconds(age))
+	return err
 }
 
 func putParams(p participation.Participant) participationgen.PutParticipantParams {
@@ -110,6 +187,11 @@ func (s ParticipationStore) Participant(ctx context.Context, host string) (app.R
 		return app.Record{}, false, err
 	}
 	rec, err := record(r)
+	if err != nil {
+		return app.Record{}, false, err
+	}
+	moves, err := s.moves(ctx)
+	rec.Moves = moves[host]
 	return rec, err == nil, err
 }
 
@@ -119,11 +201,16 @@ func (s ParticipationStore) Participants(ctx context.Context, approval participa
 	if err != nil {
 		return nil, err
 	}
+	moves, err := s.moves(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]app.Record, len(rows))
 	for i, r := range rows {
 		if out[i], err = record(r); err != nil {
 			return nil, err
 		}
+		out[i].Moves = moves[r.Host]
 	}
 	return out, nil
 }
