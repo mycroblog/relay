@@ -115,3 +115,47 @@ func reaches(t *testing.T, what string, posts map[string]post, within time.Durat
 	}
 	report.notef("live.test: %d of %d %ss arrived, %d unlike ADR-0007", arrived, len(posts)*(len(e.servers)-1), what, len(wrong))
 }
+
+// TestLiveCondition: with a condition of the relay itself, only the tagged posts go out, those that come as a URI
+// too, which the relay fetches (ADR-0008 §4). It is skipped when live.test does not answer.
+func TestLiveCondition(t *testing.T) {
+	ctx := t.Context()
+	if res, err := e.client.Get("https://" + liveHost + "/actor"); err != nil || res.StatusCode != http.StatusOK {
+		t.Skipf("live.test is not running (./stack.sh live): %v", err)
+	} else {
+		_ = res.Body.Close()
+	}
+	set := func(condition string) {
+		t.Helper()
+		if _, err := sql(context.WithoutCancel(ctx), "relay", `UPDATE intake_settings SET condition = '`+condition+`'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sql(ctx, "relay", `INSERT INTO intake_settings (id, condition, retention_seconds, log_limit) VALUES (1, '{}', 259200, 0)
+		ON CONFLICT (id) DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	set(`{"include_tags":["livefilter"]}`)
+	defer set(`{}`)
+	stamp := time.Now().UTC().Format(time.TimeOnly)
+	tagged, plain := map[string]post{}, map[string]post{}
+	for _, n := range names() {
+		p, err := e.servers[n].post(ctx, "#livefilter tagged from "+n+" at "+stamp, "public")
+		if err != nil {
+			t.Errorf("%s posting: %v", n, err)
+			continue
+		}
+		tagged[n] = p
+		if p, err = e.servers[n].post(ctx, "untagged from "+n+" at "+stamp, "public"); err != nil {
+			t.Errorf("%s posting: %v", n, err)
+			continue
+		}
+		plain[n] = p
+	}
+	has := func(ctx context.Context, s *server, uri string) (bool, error) {
+		v, err := s.read(ctx, s.has, uri)
+		return v == "1", err
+	}
+	reaches(t, "tagged post", tagged, 2*time.Minute, fetches, has)
+	reaches(t, "untagged post", plain, 2*time.Minute, func(string, string) bool { return false }, has)
+}
