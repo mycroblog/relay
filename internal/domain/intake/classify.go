@@ -47,6 +47,13 @@ const (
 	Condition   Drop = "condition"   // fails the relay's condition (FR-231)
 )
 
+// The largest activity taken, and the longest id in it: what a database's index and a broker's message hold. A longer
+// id is refused for good, not asked for again (ADR-0011 §4). Provisional until phase 9.
+const (
+	MaxActivity = 1 << 20
+	MaxURI      = 2048
+)
+
 // ErrMalformed means that the activity is not of a form that the intake reads: no id, no type or no actor.
 var ErrMalformed = errors.New("the activity is malformed")
 
@@ -93,6 +100,9 @@ func Classify(body []byte, from Sender) (Decision, Drop, error) {
 		return Decision{}, "", fmt.Errorf("%w: an activity needs an id, a type and an https actor", ErrMalformed)
 	}
 	d := Decision{Activity: a.ID, Actor: actor}
+	if len(a.ID) > MaxURI || len(actor) > MaxURI || len(Ref(a.Object)) > MaxURI {
+		return Decision{}, "", fmt.Errorf("%w: an id is longer than %d bytes", ErrMalformed, MaxURI)
+	}
 	if Host(a.ID) != Host(actor) || Host(actor) != from.Host {
 		return d, NotOwn, nil
 	}

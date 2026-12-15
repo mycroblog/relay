@@ -22,11 +22,6 @@ import (
 	"github.com/mycroblog/relay/internal/domain/signature"
 )
 
-// The limits of the inbox. Provisional until phase 9.
-const (
-	maxActivity = 1 << 20 // the largest activity taken
-)
-
 // The fetches of keys that the senders of Follow and Undo may cause, per host and over all (ADR-0005 §2).
 var (
 	keyFetchesPerHost = limits.Rate{Burst: 10, Every: 6 * time.Second}
@@ -90,11 +85,11 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 // receive judges a request to the inbox, and returns its refusal or nil, with the host of its actor when it was read.
 func (h *Handler) receive(r *http.Request) (ref *refusal, host string) {
 	ctx := r.Context()
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxActivity+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, intakedomain.MaxActivity+1))
 	if err != nil {
 		return refuse(http.StatusBadRequest, "malformed", "the body cannot be read", err), host
 	}
-	if len(body) > maxActivity {
+	if len(body) > intakedomain.MaxActivity {
 		return refuse(http.StatusRequestEntityTooLarge, "too-large", "the activity is too large", nil), host
 	}
 	var a activity

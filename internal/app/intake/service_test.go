@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -246,6 +247,10 @@ func TestTakeDrops(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	if _, _, err := intake.Classify([]byte(`{}`), from); !errors.Is(err, intake.ErrMalformed) {
+		t.Fatal(err)
+	}
+	long := create(t, strings.Repeat("7", intake.MaxURI), nil)
+	if _, _, err := intake.Classify(long, from); !errors.Is(err, intake.ErrMalformed) {
 		t.Fatal(err)
 	}
 	if _, err := svc.Take(ctx, []byte(`{"type":"Create"}`), from); !errors.Is(err, intake.ErrMalformed) {
