@@ -115,6 +115,15 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		deliverers.Wait()
 		workers.Wait()
 	}()
+	if cfg.Has(config.RoleAdmin) && cfg.AdminEnroll {
+		u, err := m.admin.Enrollment(ctx)
+		if err != nil {
+			return fmt.Errorf("the enrollment: %w", err)
+		}
+		// The one place where the URL is shown: whoever reads the log runs the server (ADR-0009 §2).
+		log.WarnContext(ctx, "RELAY_ADMIN_ENROLL is on: open the URL within an hour to become an operator; it works once. Unset the variable after that",
+			"url", u)
+	}
 	p.ready.Store(true)
 	log.InfoContext(ctx, "relay started", "version", Version, "host", cfg.Host, "roles", cfg.Roles, "listen", l.Addr().String(), "database", cfg.Database)
 

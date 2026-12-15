@@ -1,0 +1,632 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The admin API (ADR-0009, ADR-0001 §9): the one entrance of every operation. The server's entrance and the
+# screen's types are made from this file (ADR-0014): `task gen`.
+openapi: 3.0.3
+info:
+  title: Relay admin API
+  version: "1"
+  description: |
+    Two kinds of users: operators, who operate the whole relay, and the participants' administrators, who see
+    and change only their own server (ADR-0009 §1). A session lives in a cookie that scripts cannot read; a
+    request that changes something with it must come from the relay's own origin. A program uses an API token
+    of an operator instead, as a bearer token.
+servers:
+  - url: /admin/api
+security:
+  - session: []
+  - token: []
+paths:
+  /me:
+    get:
+      operationId: getMe
+      summary: Who is logged in
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /logout:
+    post:
+      operationId: logout
+      responses:
+        "204": { description: Logged out }
+        default: { $ref: "#/components/responses/Error" }
+
+  /login/passkey/begin:
+    post:
+      operationId: beginPasskeyLogin
+      summary: Start a login with a passkey
+      security: []
+      responses:
+        "200": { $ref: "#/components/responses/Ceremony" }
+        default: { $ref: "#/components/responses/Error" }
+  /login/passkey/finish:
+    post:
+      operationId: finishPasskeyLogin
+      summary: End a login with what the passkey answered
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credential" }
+      responses:
+        "200": { description: Logged in, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /login/oidc/begin:
+    post:
+      operationId: beginOIDC
+      summary: Start a login with the OIDC provider, an enrollment with it, or a link of an account to the operator
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose]
+              properties:
+                purpose: { type: string, enum: [login, enroll, link] }
+                invitation: { type: string, description: The invitation's secret, for an enrollment }
+      responses:
+        "200":
+          description: Where to send the browser
+          content: { application/json: { schema: { $ref: "#/components/schemas/Redirect" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /login/oidc/callback:
+    get:
+      operationId: oidcCallback
+      summary: Where the OIDC provider sends the browser back; it goes on to the screen
+      security: []
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "303": { description: To the screen }
+
+  /enroll/info:
+    post:
+      operationId: enrollInfo
+      summary: What an invitation is for
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/InvitationSecret" } } }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/InvitationInfo" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /enroll/passkey/begin:
+    post:
+      operationId: beginEnroll
+      summary: Start the registration of a new operator's passkey with an invitation
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invitation]
+              properties:
+                invitation: { type: string }
+                name: { type: string, description: The operator's name; the invitation's when empty }
+                passkey_name: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ceremony" }
+        default: { $ref: "#/components/responses/Error" }
+  /enroll/passkey/finish:
+    post:
+      operationId: finishEnroll
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credential" }
+      responses:
+        "200": { description: Enrolled and logged in, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /operators:
+    get:
+      operationId: listOperators
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Operator" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /operators/{id}:
+    delete:
+      operationId: removeOperator
+      summary: Remove an operator; the last one stays
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Error" }
+  /invitations:
+    post:
+      operationId: invite
+      summary: Invite another operator; the URL works once, for 7 days
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string } } }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/Invitation" } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /passkeys:
+    get:
+      operationId: listPasskeys
+      summary: The passkeys of the operator in the session
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Passkey" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /passkeys/begin:
+    post:
+      operationId: beginPasskey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { name: { type: string } } }
+      responses:
+        "200": { $ref: "#/components/responses/Ceremony" }
+        default: { $ref: "#/components/responses/Error" }
+  /passkeys/finish:
+    post:
+      operationId: finishPasskey
+      requestBody: { $ref: "#/components/requestBodies/Credential" }
+      responses:
+        "204": { description: Added }
+        default: { $ref: "#/components/responses/Error" }
+  /passkeys/{id}:
+    delete:
+      operationId: removePasskey
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Error" }
+  /identities:
+    get:
+      operationId: listIdentities
+      summary: The accounts at the OIDC provider of the operator in the session
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Identity" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /identities/remove:
+    post:
+      operationId: removeIdentity
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Identity" } } }
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Error" }
+
+  /tokens:
+    get:
+      operationId: listTokens
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Token" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: issueToken
+      summary: Issue an API token; it is shown once
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, write]
+              properties:
+                name: { type: string }
+                write: { type: boolean, description: False for one that only reads }
+                days: { type: integer, minimum: 1, maximum: 365, description: "90 when left out" }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/IssuedToken" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /tokens/{id}:
+    delete:
+      operationId: revokeToken
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Revoked }
+        default: { $ref: "#/components/responses/Error" }
+
+  /settings:
+    get:
+      operationId: getSettings
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putSettings
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /keys:
+    get:
+      operationId: getKeys
+      summary: The relay's key, and a change of keys that goes on (ADR-0005 §5)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Keys" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /keys/end-rotation:
+    post:
+      operationId: endRotation
+      summary: End a change of keys before every participant switched
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Keys" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /participants:
+    get:
+      operationId: listParticipants
+      parameters:
+        - { name: approval, in: query, schema: { $ref: "#/components/schemas/ApprovalState" } }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Participant" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /participants/{host}:
+    get:
+      operationId: getParticipant
+      summary: A participant and how the delivery to it fares; its administrator may read it too
+      parameters: [{ $ref: "#/components/parameters/Host" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ParticipantDetail" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /participants/{host}/approve:
+    post:
+      operationId: approveParticipant
+      parameters: [{ $ref: "#/components/parameters/Host" }]
+      responses:
+        "200": { $ref: "#/components/responses/Participant" }
+        default: { $ref: "#/components/responses/Error" }
+  /participants/{host}/refuse:
+    post:
+      operationId: refuseParticipant
+      summary: Refuse an application, or end a participation
+      parameters: [{ $ref: "#/components/parameters/Host" }]
+      responses:
+        "200": { $ref: "#/components/responses/Participant" }
+        default: { $ref: "#/components/responses/Error" }
+  /participants/{host}/pause:
+    post:
+      operationId: pauseParticipant
+      parameters: [{ $ref: "#/components/parameters/Host" }]
+      responses:
+        "200": { $ref: "#/components/responses/Participant" }
+        default: { $ref: "#/components/responses/Error" }
+  /participants/{host}/resume:
+    post:
+      operationId: resumeParticipant
+      parameters: [{ $ref: "#/components/parameters/Host" }]
+      responses:
+        "200": { $ref: "#/components/responses/Participant" }
+        default: { $ref: "#/components/responses/Error" }
+  /participants/{host}/condition:
+    put:
+      operationId: putCondition
+      summary: The participant's own condition; its administrator may change it too (FR-235)
+      parameters: [{ $ref: "#/components/parameters/Host" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Condition" } } }
+      responses:
+        "200": { $ref: "#/components/responses/Participant" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /blocks:
+    get:
+      operationId: listBlocks
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Block" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /blocks/{domain}:
+    put:
+      operationId: putBlock
+      summary: Block a domain with its subdomains; the participants under it are refused
+      parameters: [{ name: domain, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { reason: { type: string } } }
+      responses:
+        "204": { description: Blocked }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeBlock
+      parameters: [{ name: domain, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Error" }
+
+  /changes:
+    get:
+      operationId: listChanges
+      summary: The record of changes, newest first (ADR-0009 §6)
+      parameters:
+        - { name: target, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ChangePage" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /server/login:
+    post:
+      operationId: beginServerLogin
+      summary: Start the login of a participant's administrator (ADR-0009 §4)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, by]
+              properties:
+                host: { type: string }
+                by: { type: string, enum: [domain, account] }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ServerLogin" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /server/login/domain:
+    post:
+      operationId: checkDomain
+      summary: Look for the published value and log in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [host], properties: { host: { type: string } } }
+      responses:
+        "200": { description: Logged in, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /server/login/callback:
+    get:
+      operationId: serverCallback
+      summary: Where the participant's server sends the browser back; it goes on to the screen
+      security: []
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: session, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "303": { description: To the screen }
+
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: relay_session }
+    token: { type: http, scheme: bearer }
+  parameters:
+    Host: { name: host, in: path, required: true, schema: { type: string } }
+  requestBodies:
+    Credential:
+      required: true
+      description: What navigator.credentials gave, as PublicKeyCredential.toJSON() makes it
+      content: { application/json: { schema: { type: object, additionalProperties: true } } }
+  responses:
+    Error:
+      description: An error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Ceremony:
+      description: The options for navigator.credentials; a cookie keeps the ceremony until it ends
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+    Participant:
+      description: OK
+      content: { application/json: { schema: { $ref: "#/components/schemas/Participant" } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: "A code: unauthenticated, forbidden, not_found, invalid, conflict, ..." }
+        message: { type: string }
+    Me:
+      type: object
+      required: [kind, name, write, oidc]
+      properties:
+        kind: { type: string, enum: [operator, admin, token] }
+        id: { type: string }
+        name: { type: string }
+        host: { type: string, description: The server of a participant's administrator }
+        write: { type: boolean }
+        oidc: { type: boolean, description: Whether an OIDC provider is set }
+    Redirect:
+      type: object
+      required: [redirect]
+      properties: { redirect: { type: string } }
+    InvitationSecret:
+      type: object
+      required: [invitation]
+      properties: { invitation: { type: string } }
+    InvitationInfo:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: { type: string, enum: [invite, enroll] }
+        name: { type: string }
+    Invitation:
+      type: object
+      required: [url, expires]
+      properties:
+        url: { type: string }
+        expires: { type: string, format: date-time }
+    Operator:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+    Passkey:
+      type: object
+      required: [id, name, created]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        created: { type: string, format: date-time }
+        used: { type: string, format: date-time }
+    Identity:
+      type: object
+      required: [issuer, subject]
+      properties:
+        issuer: { type: string }
+        subject: { type: string }
+    Token:
+      type: object
+      required: [id, name, write, operator, expires]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        write: { type: boolean }
+        operator: { type: string, description: "The operator who issued it: it ends with them" }
+        expires: { type: string, format: date-time }
+        created: { type: string, format: date-time }
+        used: { type: string, format: date-time }
+    IssuedToken:
+      type: object
+      required: [token, info]
+      properties:
+        token: { type: string, description: Shown once }
+        info: { $ref: "#/components/schemas/Token" }
+    Condition:
+      type: object
+      properties:
+        include_tags: { type: array, items: { type: string } }
+        exclude_tags: { type: array, items: { type: string } }
+        include_langs: { type: array, items: { type: string } }
+        exclude_langs: { type: array, items: { type: string } }
+        reject_unlabeled: { type: boolean }
+    Settings:
+      type: object
+      required: [join_mode, display_name, summary, condition, retention_seconds, log_limit, attribute_retention_seconds, width]
+      properties:
+        join_mode: { type: string, enum: [approval, open] }
+        display_name: { type: string }
+        summary: { type: string }
+        condition: { $ref: "#/components/schemas/Condition" }
+        retention_seconds: { type: integer, format: int64, minimum: 3600 }
+        log_limit: { type: integer, format: int64, minimum: 0, description: "Bytes; 0 for none" }
+        attribute_retention_seconds: { type: integer, format: int64, minimum: 3600 }
+        width: { type: integer, minimum: 1, description: The width of the delivery's leases }
+    Keys:
+      type: object
+      required: [current, pending]
+      properties:
+        current: { type: string }
+        previous: { type: string }
+        pending: { type: array, items: { type: string }, description: The participants still on the previous key }
+    ApprovalState: { type: string, enum: [pending, accepted, rejected, left] }
+    Participant:
+      type: object
+      required: [host, actor, inbox, method, approval, delivery, condition, created_at]
+      properties:
+        host: { type: string }
+        actor: { type: string }
+        inbox: { type: string }
+        method: { type: string, enum: [mastodon, litepub] }
+        approval: { $ref: "#/components/schemas/ApprovalState" }
+        delivery: { type: string, description: "awaiting-accept, delivering, paused-operator, paused-automatic; empty when not accepted" }
+        software: { type: string }
+        software_version: { type: string }
+        condition: { $ref: "#/components/schemas/Condition" }
+        created_at: { type: string, format: date-time }
+        delivering_since: { type: string, format: date-time }
+        last_response_error: { type: string }
+    ParticipantDetail:
+      allOf:
+        - { $ref: "#/components/schemas/Participant" }
+        - type: object
+          required: [status]
+          properties:
+            status: { $ref: "#/components/schemas/DeliveryStatus" }
+    DeliveryStatus:
+      type: object
+      required: [group, detached, behind, given_up]
+      properties:
+        group: { type: integer }
+        detached: { type: boolean, description: Out of its group, catching up on its own }
+        behind: { type: integer, format: int64, description: The records of the log after its position }
+        health:
+          type: object
+          required: [failures, reason]
+          properties:
+            failures: { type: integer }
+            next_try: { type: string, format: date-time }
+            reason: { type: string }
+            stuck_tries: { type: integer }
+        given_up:
+          type: object
+          required: [counts, recent]
+          properties:
+            counts: { type: object, additionalProperties: { type: integer, format: int64 } }
+            recent:
+              type: array
+              items:
+                type: object
+                required: [reason, at]
+                properties:
+                  reason: { type: string, enum: [refused, stuck, expired] }
+                  record: { type: string }
+                  activity: { type: string }
+                  response: { type: string }
+                  at: { type: string, format: date-time }
+    Block:
+      type: object
+      required: [domain, reason, created_at]
+      properties:
+        domain: { type: string }
+        reason: { type: string }
+        created_at: { type: string, format: date-time }
+    Change:
+      type: object
+      required: [id, at, module, who, action, target]
+      properties:
+        id: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
+        module: { type: string }
+        who:
+          type: object
+          required: [kind, id, name]
+          properties:
+            kind: { type: string, enum: [operator, admin, token, server] }
+            id: { type: string }
+            name: { type: string }
+        action: { type: string }
+        target: { type: string }
+        before: { description: The value before; none for something new }
+        after: { description: The value after; none for something removed }
+    ChangePage:
+      type: object
+      required: [changes]
+      properties:
+        changes: { type: array, items: { $ref: "#/components/schemas/Change" } }
+        next: { type: string, description: The cursor of the next page; none at the end }
+    ServerLogin:
+      type: object
+      properties:
+        redirect: { type: string, description: "By account: where to send the browser" }
+        name: { type: string, description: "By domain: the DNS name of the TXT record" }
+        url: { type: string, description: "By domain: or the file to publish" }
+        value: { type: string, description: "By domain: the value to publish" }
+        expires: { type: string, format: date-time }

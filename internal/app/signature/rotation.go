@@ -143,9 +143,33 @@ func previousMissing(id string) error {
 		"relay until they fetch its actor again)", ErrPreviousKey, id)
 }
 
+// State returns the relay's key and the change of keys that goes on, with the participants still on the previous
+// one.
+func (r *Rotation) State(ctx context.Context) (KeyState, []string, error) {
+	st, err := r.Store.KeyState(ctx)
+	if err != nil {
+		return KeyState{}, nil, err
+	}
+	if st.Current == "" {
+		st.Current = r.Keys().Current().KeyID
+	}
+	if st.Previous == "" {
+		return st, []string{}, nil
+	}
+	pending, err := r.Store.Pending(ctx)
+	return st, pending, err
+}
+
 // End ends a change of keys: every participant is on the key in use from now (ADR-0005 §5).
 func (r *Rotation) End(ctx context.Context) error {
-	if err := r.Store.PutCurrent(ctx, r.Keys().Current().KeyID); err != nil {
+	st, err := r.Store.KeyState(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Previous == "" {
+		return nil // none goes on
+	}
+	if err := r.Store.PutCurrent(kernel.Doing(ctx, "key.end-rotation"), r.Keys().Current().KeyID); err != nil {
 		return err
 	}
 	return r.Refresh(ctx)

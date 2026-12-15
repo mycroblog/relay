@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Name}} — {{.T.Title}}</title>
+<style>{{.Style}}</style>
+</head>
+<body>
+<nav>{{if eq .Lang "ja"}}<a href="?lang=en" lang="en" hreflang="en">English</a>{{else}}<a href="?lang=ja" lang="ja" hreflang="ja">日本語</a>{{end}}</nav>
+<main>
+<h1>{{.Name}}</h1>
+<p>{{.T.Lead}}</p>
+{{with .Summary}}<p class="summary">{{.}}</p>{{end}}
+
+<h2>{{.T.Join}}</h2>
+<p>{{if .Open}}{{.T.JoinOpen}}{{else}}{{.T.JoinApproval}}{{end}}</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">{{.T.Software}}</th><th scope="col">{{.T.Address}}</th></tr></thead>
+<tbody>
+<tr><td>{{.T.ByInbox}}</td><td><code>https://{{.Host}}/inbox</code></td></tr>
+<tr><td>{{.T.ByActor}}</td><td><code>https://{{.Host}}/actor</code></td></tr>
+</tbody>
+</table></div>
+<p>{{.T.Admins}} <a href="/admin/server/login">{{.T.AdminsLink}}</a></p>
+
+<h2>{{.T.Participants}} ({{len .Participants}})</h2>
+{{if .Participants}}<ul class="hosts">{{range .Participants}}<li><a href="https://{{.}}/" rel="nofollow noopener">{{.}}</a></li>{{end}}</ul>{{else}}<p>{{.T.NoParticipants}}</p>{{end}}
+
+{{if .Contact}}<h2>{{.T.Contact}}</h2>
+<p>{{if .ContactURL}}<a href="{{.ContactURL}}">{{.Contact}}</a>{{else}}{{.Contact}}{{end}}</p>{{end}}
+
+<h2>{{.T.Kept}}</h2>
+<p>{{.T.KeptLead}}</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">{{.T.What}}</th><th scope="col">{{.T.HowLong}}</th></tr></thead>
+<tbody>{{range .Kept}}<tr><td>{{.What}}</td><td>{{.Long}}</td></tr>{{end}}</tbody>
+</table></div>
+
+<h2>{{.T.Missing}}</h2>
+<p>{{.T.MissingLead}}</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">{{.T.Route}}</th><th scope="col">{{.T.Lost}}</th><th scope="col">{{.T.Why}}</th></tr></thead>
+<tbody>{{range .T.Gaps}}<tr><td>{{.Route}}</td><td>{{.Lost}}</td><td>{{.Why}}</td></tr>{{end}}</tbody>
+</table></div>
+<p>{{.T.AkkomaNote}}</p>
+</main>
+<footer><a href="/admin/">{{.T.Operators}}</a></footer>
+</body>
+</html>

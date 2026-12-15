@@ -4,7 +4,7 @@
 //
 //	relay serve                              run the roles of RELAY_ROLES
 //	relay schema apply [-allow-destructive]  bring the database to this version's schema
-//	relay keys end-rotation                  end a change of the relay's key (ADR-0005 §5)
+//	relay admin ...                          operate a running relay through its admin API (ADR-0009 §3)
 //	relay version                            print the version
 //
 // The settings come from the environment; see internal/platform/config.
@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/mycroblog/relay/internal/interface/admincli"
 	"github.com/mycroblog/relay/internal/platform/config"
 	"github.com/mycroblog/relay/internal/platform/observe"
 	"github.com/mycroblog/relay/internal/platform/process"
@@ -38,7 +39,7 @@ func main() {
 const usage = `usage:
   relay serve
   relay schema apply [-allow-destructive]
-  relay keys end-rotation
+  relay admin <command>                     (relay admin help lists the commands)
   relay version`
 
 func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) error {
@@ -64,15 +65,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		}
 		defer func() { _ = tel.Shutdown(context.WithoutCancel(ctx)) }()
 		return process.Serve(ctx, cfg, log)
-	case "keys":
-		if len(args) != 2 || args[1] != "end-rotation" {
-			return errors.New(usage)
-		}
-		cfg, err := config.Load(environ)
-		if err != nil {
-			return err
-		}
-		return process.EndRotation(ctx, cfg, observe.Logger(stderr, cfg.LogLevel))
+	case "admin":
+		return admincli.Run(ctx, args[1:], environ, stdout)
 	case "schema":
 		fs := flag.NewFlagSet("schema apply", flag.ContinueOnError)
 		fs.SetOutput(stderr)

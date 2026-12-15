@@ -103,6 +103,25 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return v, nil
 }
 
+// ErrSettings means that the settings are not valid.
+var ErrSettings = errors.New("the settings are not valid")
+
+// PutSettings changes the settings: the relay's condition, how long the log and the history of posts are kept, and
+// the size at which the intake refuses.
+func (s *Service) PutSettings(ctx context.Context, v Settings) error {
+	if v.Retention < time.Hour || v.AttributeRetention < time.Hour || v.LogLimit < 0 {
+		return fmt.Errorf("%w: retentions of an hour at least, and a limit of 0 or more", ErrSettings)
+	}
+	v.Condition = v.Condition.Normalized()
+	if err := s.Store.PutSettings(kernel.Doing(ctx, "settings.put"), v); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings, s.readAt = v, time.Now()
+	return nil
+}
+
 // Retention returns how long the log keeps records (ADR-0002 §8).
 func (s *Service) Retention(ctx context.Context) (time.Duration, error) {
 	v, err := s.Settings(ctx)

@@ -70,6 +70,14 @@ type Config struct {
 
 	Key Key
 
+	// AdminEnroll issues a one-time URL at the start, with which someone who reads the log becomes an operator
+	// (ADR-0009 §2).
+	AdminEnroll bool
+	// OIDC is the operators' OIDC provider; its Issuer is empty when none is set (ADR-0009 §2).
+	OIDC OIDC
+	// Contact is how to reach the operator, for the public page; empty for none (ADR-0009 §7).
+	Contact string
+
 	// AllowPrivateNetworks lets outbound HTTP reach any address and port, for tests only (ADR-0012 §2).
 	AllowPrivateNetworks bool
 
@@ -78,6 +86,9 @@ type Config struct {
 
 	LogLevel string // debug, info, warn, error
 }
+
+// OIDC names an OIDC provider and the relay's client there.
+type OIDC struct{ Issuer, ClientID, ClientSecret string }
 
 // Key tells where the private keys of the relay's actor are: one or more PEM blocks, the first the key in use and
 // the rest older keys kept while the relay changes keys (ADR-0005 §5, §6).
@@ -170,6 +181,23 @@ var variables = []variable{
 		return err
 	}},
 	{name: "KEY_WRAP_KEY", read: func(c *Config, v string) error { c.Key.WrapKey = v; return nil }},
+	{name: "ADMIN_ENROLL", def: "false", read: func(c *Config, v string) (err error) {
+		c.AdminEnroll, err = strconv.ParseBool(v)
+		return err
+	}},
+	{name: "OIDC_ISSUER", read: func(c *Config, v string) error {
+		if u, err := url.Parse(v); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return errors.New("must be the URL of the issuer")
+		}
+		c.OIDC.Issuer = v
+		return nil
+	}},
+	{name: "OIDC_CLIENT_ID", read: func(c *Config, v string) error { c.OIDC.ClientID = v; return nil }},
+	{name: "OIDC_CLIENT_SECRET", read: func(c *Config, v string) error { c.OIDC.ClientSecret = v; return nil }},
+	{name: "CONTACT", read: func(c *Config, v string) error { c.Contact = strings.TrimSpace(v); return nil }},
+	// The command line's settings (relay admin) may be in the same environment; a server does not use them.
+	{name: "ADMIN_URL", read: func(*Config, string) error { return nil }},
+	{name: "ADMIN_TOKEN", read: func(*Config, string) error { return nil }},
 	{name: "ALLOW_PRIVATE_NETWORKS", def: "false", read: func(c *Config, v string) (err error) {
 		c.AllowPrivateNetworks, err = strconv.ParseBool(v)
 		return err
@@ -265,6 +293,10 @@ func (c *Config) check() []string {
 	}
 	need(len(k.Wrapped) == 0 || k.WrapKey != "", "KEY_WRAP_KEY", "required with "+Prefix+"KEY_WRAPPED")
 	need(len(k.Wrapped) == 0 || k.Source == KeyEnv, "KEY_WRAPPED", "only with "+Prefix+"KEY_SOURCE=env; a file or a secret holds the wrapped key itself when "+Prefix+"KEY_WRAP_KEY is set")
+	if o := c.OIDC; o != (OIDC{}) {
+		need(o.Issuer != "", "OIDC_ISSUER", "required with the other OIDC settings")
+		need(o.ClientID != "", "OIDC_CLIENT_ID", "required with "+Prefix+"OIDC_ISSUER")
+	}
 	if c.Database == Postgres && c.DatabaseURL != "" {
 		if u, err := url.Parse(c.DatabaseURL); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 			p = append(p, Prefix+"DATABASE_URL: must be a postgres:// URL with "+Prefix+"DATABASE=postgres")

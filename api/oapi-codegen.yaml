@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The server's entrance and types of the admin API, from admin.yaml (ADR-0014).
+package: adminapi
+output: internal/interface/adminapi/api.gen.go
+generate:
+  std-http-server: true
+  models: true
+output-options:
+  skip-prune: true

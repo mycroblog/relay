@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	limitsadapter "github.com/mycroblog/relay/internal/adapter/limits"
 	outboundadapter "github.com/mycroblog/relay/internal/adapter/outbound"
 	wakeadapter "github.com/mycroblog/relay/internal/adapter/wake"
+	appadmin "github.com/mycroblog/relay/internal/app/admin"
 	"github.com/mycroblog/relay/internal/app/attribute"
 	"github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/app/intake"
@@ -29,7 +31,11 @@ import (
 	domain "github.com/mycroblog/relay/internal/domain/participation"
 	"github.com/mycroblog/relay/internal/domain/signature"
 	"github.com/mycroblog/relay/internal/interface/activitypub"
+	"github.com/mycroblog/relay/internal/interface/adminapi"
+	"github.com/mycroblog/relay/internal/interface/infopage"
+	"github.com/mycroblog/relay/internal/interface/screen"
 	"github.com/mycroblog/relay/internal/platform/config"
+	"github.com/mycroblog/relay/web"
 )
 
 // appendBatch is the most records in one append to the log (ADR-0002 §4). Provisional until phase 9.
@@ -45,6 +51,7 @@ type stores struct {
 	delivery      delivery.Store
 	rotation      appsig.RotationStore
 	attribute     attribute.Store
+	admin         appadmin.Store
 }
 
 func storesOf(db Database) (stores, error) {
@@ -52,11 +59,11 @@ func storesOf(db Database) (stores, error) {
 	case pg:
 		s := d.Signature()
 		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation(),
-			attribute: d.Attribute()}, nil
+			attribute: d.Attribute(), admin: d.Admin()}, nil
 	case *sqlite.DB:
 		s := d.Signature()
 		return stores{keys: s, schemes: s, participation: d.Participation(), intake: d.Intake(), log: d.Log(), delivery: d.Delivery(), rotation: d.Rotation(),
-			attribute: d.Attribute()}, nil
+			attribute: d.Attribute(), admin: d.Admin()}, nil
 	}
 	return stores{}, fmt.Errorf("process: a database of type %T", db)
 }
@@ -75,6 +82,9 @@ type modules struct {
 	patrol    *delivery.Patrol
 	filler    *attribute.Filler
 	rotation  *appsig.Rotation
+	admin     *appadmin.Service
+	adminAPI  *adminapi.API
+	info      *infopage.Page
 }
 
 func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.RelayKeys) (*modules, error) {
@@ -168,7 +178,35 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		Filled: func() { bell.Wake(wake.Records) },
 		Logger: log,
 	}
+	operations := &appadmin.Service{
+		Store: s.admin, Host: cfg.Host, Origin: "https://" + cfg.Host, Client: client, LookupTXT: net.DefaultResolver.LookupTXT,
+		Participant: func(ctx context.Context, host string) (domain.Approval, bool, error) {
+			r, found, err := s.participation.Participant(ctx, host)
+			return r.Approval, found, err
+		},
+		Logger: log,
+	}
+	if o := cfg.OIDC; o.Issuer != "" {
+		operations.OIDC = &appadmin.OIDC{Issuer: o.Issuer, ClientID: o.ClientID, ClientSecret: o.ClientSecret,
+			HTTP: &http.Client{Timeout: oidcTimeout}}
+	}
+	if err := operations.Init(); err != nil {
+		return nil, err
+	}
 	return &modules{
+		admin: operations,
+		adminAPI: &adminapi.API{
+			Admin: operations, Participation: svc, Intake: handler.Intake, Delivery: &delivery.Admin{Store: s.delivery, Log: s.log},
+			Rotation: rotation, Origin: operations.Origin, Screen: screen.Path, Logger: log,
+			Sources: []appadmin.Source{
+				{Module: appadmin.Module, List: s.admin.Changes},
+				{Module: participation.Module, List: s.participation.Changes},
+				{Module: intake.Module, List: s.intake.Changes},
+				{Module: delivery.Module, List: s.delivery.Changes},
+				{Module: appsig.Module, List: s.rotation.Changes},
+			},
+		},
+		info:     &infopage.Page{Host: cfg.Host, Contact: cfg.Contact, Participation: s.participation, Intake: s.intake, Logger: log},
 		client:   client,
 		activity: handler,
 		sweeper:  intake.Sweeper{Store: s.intake, Logger: log},
@@ -183,6 +221,7 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 			Retention: handler.Intake.Retention, Filled: s.attribute.Filled, Logger: log,
 			Sweeps: []func(context.Context) error{
 				filler.Trim,
+				s.admin.Sweep,
 				func(ctx context.Context) error {
 					// A move matters while the records taken before it may still be delivered.
 					keep, err := handler.Intake.Retention(ctx)
@@ -196,6 +235,9 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		rotation: rotation,
 	}, nil
 }
+
+// oidcTimeout bounds a request to the operators' OIDC provider.
+const oidcTimeout = 15 * time.Second
 
 // movesMargin is how long a move between groups is kept after the log's retention.
 const movesMargin = time.Hour
@@ -248,5 +290,10 @@ func targets(store participation.Store) func(context.Context) (delivery.Targets,
 func (m *modules) routes(cfg *config.Config, mux *http.ServeMux) {
 	if cfg.Has(config.RoleIntake) {
 		m.activity.Register(mux)
+	}
+	if cfg.Has(config.RoleAdmin) {
+		m.adminAPI.Register(mux)
+		screen.Register(mux, web.Dist())
+		m.info.Register(mux)
 	}
 }

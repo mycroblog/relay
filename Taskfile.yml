@@ -8,15 +8,20 @@ vars:
 
 tasks:
   gen:
-    desc: Generate the code that the repository keeps (sqlc)
-    sources: [sqlc.yaml, schema/**/*.sql, queries/**/*.sql]
+    desc: Generate the code that the repository keeps (sqlc, oapi-codegen)
+    sources: [sqlc.yaml, schema/**/*.sql, queries/**/*.sql, api/*.yaml]
     cmds:
       - "{{.TOOL}} sqlc generate"
+      - "{{.TOOL}} oapi-codegen -config api/oapi-codegen.yaml api/admin.yaml"
 
   check-gen:
     desc: Fail when the generated code is stale
     cmds:
       - "{{.TOOL}} sqlc diff"
+      - mkdir -p .task
+      - sed 's#^output:.*#output:\ .task/api.gen.go#' api/oapi-codegen.yaml > .task/oapi-codegen.yaml
+      - "{{.TOOL}} oapi-codegen -config .task/oapi-codegen.yaml api/admin.yaml"
+      - cmp .task/api.gen.go internal/interface/adminapi/api.gen.go
 
   lint:
     desc: Vet and lint

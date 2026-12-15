@@ -7,6 +7,7 @@ package activitypub
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"strings"
 
@@ -62,14 +63,15 @@ func (h *Handler) ActorDocument(ctx context.Context) (map[string]any, error) {
 		"type":              "Application",
 		"preferredUsername": Username,
 		"name":              name,
-		"summary":           s.Summary,
-		"url":               h.url("/"),
-		"inbox":             h.Inbox(),
-		"outbox":            h.url("/outbox"),
-		"followers":         h.url("/followers"),
-		"following":         h.url("/following"),
-		"endpoints":         map[string]string{"sharedInbox": h.Inbox()},
-		"publicKey":         map[string]string{"id": k.KeyID, "owner": a, "publicKeyPem": pem},
+		// The summary is plain text in the settings, and HTML in an actor.
+		"summary":   strings.ReplaceAll(html.EscapeString(s.Summary), "\n", "<br>"),
+		"url":       h.url("/"),
+		"inbox":     h.Inbox(),
+		"outbox":    h.url("/outbox"),
+		"followers": h.url("/followers"),
+		"following": h.url("/following"),
+		"endpoints": map[string]string{"sharedInbox": h.Inbox()},
+		"publicKey": map[string]string{"id": k.KeyID, "owner": a, "publicKeyPem": pem},
 	}, nil
 }
 

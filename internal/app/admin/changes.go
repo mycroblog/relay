@@ -66,7 +66,7 @@ func Changes(ctx context.Context, p admin.Principal, sources []Source, target st
 	}
 	var all []kernel.Change
 	for _, s := range sources {
-		q := kernel.Changes{Target: target, Limit: limit}
+		q := kernel.Changes{Target: target, Limit: limit + 1} // one more tells whether a page follows
 		if from != nil {
 			switch {
 			case s.Module < from.Module: // its changes at the same time come after the cursor's

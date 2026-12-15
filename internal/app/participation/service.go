@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mycroblog/relay/internal/app/outbound"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
@@ -37,6 +38,9 @@ type Service struct {
 
 // ErrBlocked means that the server's domain is blocked.
 var ErrBlocked = errors.New("the domain is blocked")
+
+// ErrInput means that what was asked is not valid.
+var ErrInput = errors.New("not valid")
 
 // ErrUnknown means that there is no participant at the host.
 var ErrUnknown = errors.New("no such participant")
@@ -99,6 +103,7 @@ func (s *Service) FollowBackAnswered(ctx context.Context, actor, followID string
 
 // Approve is the operator's approval.
 func (s *Service) Approve(ctx context.Context, host string) (participation.Participant, error) {
+	ctx = kernel.Doing(ctx, "participant.approve")
 	if err := s.notBlocked(ctx, host); err != nil {
 		return participation.Participant{}, err
 	}
@@ -109,6 +114,7 @@ func (s *Service) Approve(ctx context.Context, host string) (participation.Parti
 
 // Refuse is the operator's rejection or revocation.
 func (s *Service) Refuse(ctx context.Context, host string) (participation.Participant, error) {
+	ctx = kernel.Doing(ctx, "participant.refuse")
 	return s.update(ctx, host, existing(func(p participation.Participant) (participation.Participant, []participation.Response, error) {
 		return participation.Refuse(s.Relay, p)
 	}))
@@ -116,6 +122,7 @@ func (s *Service) Refuse(ctx context.Context, host string) (participation.Partic
 
 // Pause is the operator's stop of the delivery.
 func (s *Service) Pause(ctx context.Context, host string) (participation.Participant, error) {
+	ctx = kernel.Doing(ctx, "participant.pause")
 	return s.update(ctx, host, existing(func(p participation.Participant) (participation.Participant, []participation.Response, error) {
 		next, err := participation.Pause(p)
 		return next, nil, err
@@ -133,6 +140,7 @@ func (s *Service) PauseAutomatically(ctx context.Context, host string) (particip
 
 // Resume takes back a stop.
 func (s *Service) Resume(ctx context.Context, host string) (participation.Participant, error) {
+	ctx = kernel.Doing(ctx, "participant.resume")
 	return s.update(ctx, host, existing(func(p participation.Participant) (participation.Participant, []participation.Response, error) {
 		next, err := participation.Resume(p)
 		return next, nil, err
@@ -142,6 +150,7 @@ func (s *Service) Resume(ctx context.Context, host string) (participation.Partic
 // SetCondition puts a participant's own condition on the posts it takes (FR-232). It applies to what is sent from
 // then on (ADR-0008 §5); an empty condition takes it away.
 func (s *Service) SetCondition(ctx context.Context, host string, c filter.Condition) error {
+	ctx = kernel.Doing(ctx, "participant.condition")
 	found, err := s.Store.SetCondition(ctx, host, c.Normalized())
 	if err != nil {
 		return err
@@ -159,9 +168,9 @@ func (s *Service) SetCondition(ctx context.Context, host string, c filter.Condit
 func (s *Service) Block(ctx context.Context, domain, reason string) error {
 	d := participation.NormalizeDomain(domain)
 	if d == "" {
-		return errors.New("an empty domain")
+		return fmt.Errorf("%w: an empty domain", ErrInput)
 	}
-	if err := s.Store.AddBlock(ctx, d, reason); err != nil {
+	if err := s.Store.AddBlock(kernel.Doing(ctx, "block.add"), d, reason); err != nil {
 		return err
 	}
 	all, err := s.Store.Participants(ctx, "")
@@ -181,7 +190,18 @@ func (s *Service) Block(ctx context.Context, domain, reason string) error {
 
 // Unblock removes a block. The participants refused by it stay refused (ADR-0006 §3).
 func (s *Service) Unblock(ctx context.Context, domain string) (bool, error) {
-	return s.Store.RemoveBlock(ctx, participation.NormalizeDomain(domain))
+	return s.Store.RemoveBlock(kernel.Doing(ctx, "block.remove"), participation.NormalizeDomain(domain))
+}
+
+// PutSettings changes how the relay takes new servers and presents its actor.
+func (s *Service) PutSettings(ctx context.Context, v Settings) error {
+	if v.JoinMode != participation.ByApproval && v.JoinMode != participation.Open {
+		return fmt.Errorf("%w: join mode %q", ErrInput, v.JoinMode)
+	}
+	if len(v.DisplayName) > 200 || len(v.Summary) > 5000 {
+		return fmt.Errorf("%w: a display name of at most 200 bytes and a summary of at most 5000", ErrInput)
+	}
+	return s.Store.PutSettings(kernel.Doing(ctx, "settings.put"), v)
 }
 
 // Blocked reports whether the host is under a blocked domain.
