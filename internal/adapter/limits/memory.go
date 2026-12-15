@@ -51,6 +51,7 @@ func (m *Memory) Allow(_ context.Context, key string, r port.Rate) (bool, error)
 		m.buckets[key] = b
 	}
 	b.refill(now)
+	b.rate = r // it changes when the processes that share it do
 	if b.tokens < 1 {
 		return false, nil
 	}

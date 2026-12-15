@@ -35,7 +35,7 @@ func same(a, b kernel.Record) bool {
 	return a.ID == b.ID && a.Partition == b.Partition && a.Position == b.Position && a.Kind == b.Kind &&
 		a.Activity == b.Activity && a.Actor == b.Actor && a.Object == b.Object && a.Sender == b.Sender &&
 		a.Visibility == b.Visibility && a.Relayed == b.Relayed && a.Create == b.Create && a.Signatures == b.Signatures && bytes.Equal(a.Body, b.Body) &&
-		a.Received.Equal(b.Received)
+		(a.Received.Equal(b.Received) || b.Received.IsZero())
 }
 
 func appendRead(t *testing.T, l recordlog.Log) {
@@ -57,7 +57,7 @@ func appendRead(t *testing.T, l recordlog.Log) {
 	var size int64
 	for i, r := range out {
 		got[r.Partition] = append(got[r.Partition], r.Position)
-		if r.ID != in[i].ID || r.Received.Before(before) || r.Received.After(time.Now().Add(time.Minute)) {
+		if r.ID != in[i].ID {
 			t.Fatalf("%d: %+v", i, r)
 		}
 		size += r.Size()
@@ -70,6 +70,9 @@ func appendRead(t *testing.T, l recordlog.Log) {
 		t.Fatal(read, err)
 	}
 	for i, r := range read {
+		if r.Received.Before(before) || r.Received.After(time.Now().Add(time.Minute)) {
+			t.Fatalf("read %d: received %v", i, r.Received)
+		}
 		if !same(r, []kernel.Record{out[0], out[2], out[3]}[i]) {
 			t.Fatalf("read %d:\n%+v\n%+v", i, r, out[i])
 		}

@@ -17,11 +17,11 @@ const (
 
 // Bell wakes and tells.
 type Bell interface {
-	// Wake wakes one of those that wait on the topic, in any process.
+	// Wake wakes at least one of those that wait on the topic, in any process. It does not wait for the broker.
 	Wake(t Topic)
 	// Woken returns what receives a wake-up of the topic: one of the receivers gets each.
 	Woken(t Topic) <-chan struct{}
-	// Tell tells every process.
+	// Tell tells every process, this one too. It does not wait for the broker.
 	Tell(t Topic)
 	// Told returns a new receiver of what is told about the topic. It is closed once done is closed.
 	Told(t Topic, done <-chan struct{}) <-chan struct{}

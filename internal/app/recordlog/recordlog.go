@@ -18,10 +18,12 @@ import (
 //  3. What is held can be read again from any position.
 //  4. A partition can be trimmed up to a position.
 type Log interface {
-	// Append adds the records durably, and returns them with their positions and the time the log took them.
+	// Append adds the records durably, and returns them with their positions. Received may be zero until the records
+	// are read, when the broker does not tell the time it took them.
 	// The records of one partition get increasing positions in the order given.
 	Append(ctx context.Context, records []kernel.Record) ([]kernel.Record, error)
-	// Read returns up to limit records of the partition after the position, in order.
+	// Read returns up to limit records of the partition after the position, in order and from the first that is held.
+	// It may return fewer than there are, but none only when there is none.
 	Read(ctx context.Context, partition int, after int64, limit int) ([]kernel.Record, error)
 	// Tail returns the last position given in the partition; 0 when none was.
 	Tail(ctx context.Context, partition int) (int64, error)

@@ -59,7 +59,7 @@ tasks:
       - "{{.TOOL}} golangci-lint run ./..."
 
   services:
-    desc: Start the databases that the tests use
+    desc: Start the databases and brokers that the tests use
     cmds:
       - docker compose -f dev/compose.yaml up -d --wait
 
@@ -73,6 +73,10 @@ tasks:
     deps: [services]
     env:
       RELAY_TEST_POSTGRES_URL: "{{.POSTGRES_URL}}"
+      RELAY_TEST_NATS_URL: nats://127.0.0.1:14222
+      RELAY_TEST_VALKEY_URL: redis://127.0.0.1:16379
+      RELAY_TEST_PUBSUB_HOST: 127.0.0.1:18085
+      RELAY_TEST_AWS_ENDPOINT: http://127.0.0.1:15000
     cmds:
       - go test -count=1 -race ./...
 

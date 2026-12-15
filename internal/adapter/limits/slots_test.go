@@ -9,11 +9,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mycroblog/relay/internal/adapter/broker/brokertest"
 	"github.com/mycroblog/relay/internal/adapter/limits"
+	port "github.com/mycroblog/relay/internal/app/limits"
 )
 
-func TestMemorySlots(t *testing.T) {
-	var m limits.MemorySlots
+func TestSlots(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { slots(t, &limits.MemorySlots{}) })
+	t.Run("divided", func(t *testing.T) { slots(t, &limits.Divided{}) })
+	t.Run("valkey", func(t *testing.T) {
+		t.Parallel()
+		v := limits.Valkey{Client: brokertest.Valkey(t), Prefix: brokertest.Name()}
+		slots(t, v)
+		// A holder that vanished frees its slot after the hold.
+		if _, err := v.Acquire(t.Context(), "d.example", 1, 300*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		release, err := v.Acquire(t.Context(), "d.example", 1, time.Minute)
+		if took := time.Since(start); err != nil || took < 200*time.Millisecond {
+			t.Fatal(took, err)
+		}
+		release()
+	})
+}
+
+// slots is the contract of every adapter of the slots.
+func slots(t *testing.T, m port.Slots) {
 	var running, most atomic.Int32
 	var wg sync.WaitGroup
 	for range 20 {

@@ -24,6 +24,82 @@ func (q *Queries) ClaimHost(ctx context.Context, host string) (string, error) {
 	return host_2, err
 }
 
+const countProcesses = `-- name: CountProcesses :one
+SELECT count(*) FROM processes WHERE role = $1
+`
+
+func (q *Queries) CountProcesses(ctx context.Context, role string) (int64, error) {
+	row := q.db.QueryRow(ctx, countProcesses, role)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const forgetProcesses = `-- name: ForgetProcesses :exec
+DELETE FROM processes WHERE seen_at < now() - make_interval(secs => $1::float8)
+`
+
+func (q *Queries) ForgetProcesses(ctx context.Context, ageSeconds float64) error {
+	_, err := q.db.Exec(ctx, forgetProcesses, ageSeconds)
+	return err
+}
+
+const insertLogIdentity = `-- name: InsertLogIdentity :exec
+INSERT INTO log_identity (id, identity) VALUES (1, $1) ON CONFLICT (id) DO NOTHING
+`
+
+func (q *Queries) InsertLogIdentity(ctx context.Context, identity string) error {
+	_, err := q.db.Exec(ctx, insertLogIdentity, identity)
+	return err
+}
+
+const logIdentity = `-- name: LogIdentity :many
+SELECT identity FROM log_identity WHERE id = 1
+`
+
+func (q *Queries) LogIdentity(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, logIdentity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var identity string
+		if err := rows.Scan(&identity); err != nil {
+			return nil, err
+		}
+		items = append(items, identity)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const putLogIdentity = `-- name: PutLogIdentity :exec
+INSERT INTO log_identity (id, identity) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET identity = excluded.identity
+`
+
+func (q *Queries) PutLogIdentity(ctx context.Context, identity string) error {
+	_, err := q.db.Exec(ctx, putLogIdentity, identity)
+	return err
+}
+
+const removeProcess = `-- name: RemoveProcess :exec
+DELETE FROM processes WHERE role = $1 AND id = $2
+`
+
+type RemoveProcessParams struct {
+	Role string
+	ID   string
+}
+
+func (q *Queries) RemoveProcess(ctx context.Context, arg RemoveProcessParams) error {
+	_, err := q.db.Exec(ctx, removeProcess, arg.Role, arg.ID)
+	return err
+}
+
 const schemaVersion = `-- name: SchemaVersion :one
 SELECT version FROM schema_state WHERE id = 1
 `
@@ -34,4 +110,18 @@ func (q *Queries) SchemaVersion(ctx context.Context) (int32, error) {
 	var version int32
 	err := row.Scan(&version)
 	return version, err
+}
+
+const seeProcess = `-- name: SeeProcess :exec
+INSERT INTO processes (role, id) VALUES ($1, $2) ON CONFLICT (role, id) DO UPDATE SET seen_at = now()
+`
+
+type SeeProcessParams struct {
+	Role string
+	ID   string
+}
+
+func (q *Queries) SeeProcess(ctx context.Context, arg SeeProcessParams) error {
+	_, err := q.db.Exec(ctx, seeProcess, arg.Role, arg.ID)
+	return err
 }

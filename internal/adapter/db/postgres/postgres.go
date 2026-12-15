@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -111,4 +112,40 @@ func (d *DB) ApplySchema(ctx context.Context, log *slog.Logger, allowDestructive
 	_, err = conn.ExecContext(ctx, `INSERT INTO schema_state (id, version, applied_at) VALUES (1, $1, now())
 		ON CONFLICT (id) DO UPDATE SET version = excluded.version, applied_at = excluded.applied_at`, schema.Version)
 	return err
+}
+
+// ClaimLog records the identity of the log when the database has none, and returns the recorded one (ADR-0002 §9).
+func (d *DB) ClaimLog(ctx context.Context, identity string) (string, error) {
+	q := platformgen.New(d.Pool)
+	if err := q.InsertLogIdentity(ctx, identity); err != nil {
+		return "", err
+	}
+	ids, err := q.LogIdentity(ctx)
+	if err != nil || len(ids) == 0 {
+		return "", errors.Join(errors.New("no identity of the log"), err)
+	}
+	return ids[0], nil
+}
+
+// PutLog replaces the identity of the log, once its records were moved.
+func (d *DB) PutLog(ctx context.Context, identity string) error {
+	return platformgen.New(d.Pool).PutLogIdentity(ctx, identity)
+}
+
+// SeeProcess tells that the process runs in the role, and returns how many do: those seen within the age.
+func (d *DB) SeeProcess(ctx context.Context, role, id string, age time.Duration) (int, error) {
+	q := platformgen.New(d.Pool)
+	if err := q.SeeProcess(ctx, platformgen.SeeProcessParams{Role: role, ID: id}); err != nil {
+		return 0, err
+	}
+	if err := q.ForgetProcesses(ctx, age.Seconds()); err != nil {
+		return 0, err
+	}
+	n, err := q.CountProcesses(ctx, role)
+	return int(n), err
+}
+
+// RemoveProcess tells that the process no longer runs in the role.
+func (d *DB) RemoveProcess(ctx context.Context, role, id string) error {
+	return platformgen.New(d.Pool).RemoveProcess(ctx, platformgen.RemoveProcessParams{Role: role, ID: id})
 }
