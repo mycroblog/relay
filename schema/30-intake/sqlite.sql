@@ -45,6 +45,6 @@ CREATE TABLE intake_changes (
   target TEXT NOT NULL,
   old_value TEXT NOT NULL DEFAULT '',
   new_value TEXT NOT NULL DEFAULT ''
-);
+) STRICT;
 CREATE INDEX intake_changes_at ON intake_changes (changed_at, id);
 CREATE INDEX intake_changes_target ON intake_changes (target, changed_at, id);

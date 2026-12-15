@@ -52,6 +52,6 @@ CREATE TABLE signature_changes (
   target TEXT NOT NULL,
   old_value TEXT NOT NULL DEFAULT '',
   new_value TEXT NOT NULL DEFAULT ''
-);
+) STRICT;
 CREATE INDEX signature_changes_at ON signature_changes (changed_at, id);
 CREATE INDEX signature_changes_target ON signature_changes (target, changed_at, id);

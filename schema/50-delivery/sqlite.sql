@@ -112,6 +112,6 @@ CREATE TABLE delivery_changes (
   target TEXT NOT NULL,
   old_value TEXT NOT NULL DEFAULT '',
   new_value TEXT NOT NULL DEFAULT ''
-);
+) STRICT;
 CREATE INDEX delivery_changes_at ON delivery_changes (changed_at, id);
 CREATE INDEX delivery_changes_target ON delivery_changes (target, changed_at, id);

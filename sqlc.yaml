@@ -18,6 +18,7 @@ sql:
       - schema/40-log/postgres.sql
       - schema/50-delivery/postgres.sql
       - schema/60-attribute/postgres.sql
+      - schema/70-admin/postgres.sql
     queries: queries/postgres/platform
     gen:
       go: &postgres-go
@@ -39,6 +40,7 @@ sql:
       - schema/40-log/sqlite.sql
       - schema/50-delivery/sqlite.sql
       - schema/60-attribute/sqlite.sql
+      - schema/70-admin/sqlite.sql
     queries: queries/sqlite/platform
     gen:
       go: &sqlite-go
@@ -158,3 +160,23 @@ sql:
         <<: *sqlite-go
         package: attributegen
         out: internal/adapter/db/sqlite/attributegen
+
+  - name: postgres-admin
+    engine: postgresql
+    schema: *postgres-schema
+    queries: queries/postgres/admin
+    gen:
+      go:
+        <<: *postgres-go
+        package: admingen
+        out: internal/adapter/db/postgres/admingen
+
+  - name: sqlite-admin
+    engine: sqlite
+    schema: *sqlite-schema
+    queries: queries/sqlite/admin
+    gen:
+      go:
+        <<: *sqlite-go
+        package: admingen
+        out: internal/adapter/db/sqlite/admingen

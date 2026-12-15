@@ -86,6 +86,6 @@ CREATE TABLE participation_changes (
   target TEXT NOT NULL,
   old_value TEXT NOT NULL DEFAULT '',
   new_value TEXT NOT NULL DEFAULT ''
-);
+) STRICT;
 CREATE INDEX participation_changes_at ON participation_changes (changed_at, id);
 CREATE INDEX participation_changes_target ON participation_changes (target, changed_at, id);
