@@ -45,6 +45,11 @@ func (a *API) begun(w http.ResponseWriter, r *http.Request, c appadmin.Ceremony,
 	writeJSON(w, http.StatusOK, c.Options)
 }
 
+// GetLoginMethods tells how an operator can log in.
+func (a *API) GetLoginMethods(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, LoginMethods{Relay: a.Admin.Host, Oidc: a.Admin.OIDC != nil})
+}
+
 // BeginPasskeyLogin starts a login with a passkey.
 func (a *API) BeginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	c, err := a.Admin.BeginLogin(r.Context())

@@ -31,6 +31,16 @@ paths:
         "204": { description: Logged out }
         default: { $ref: "#/components/responses/Error" }
 
+  /login/methods:
+    get:
+      operationId: getLoginMethods
+      summary: The ways that an operator can log in
+      security: []
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/LoginMethods" } } }
+        default: { $ref: "#/components/responses/Error" }
   /login/passkey/begin:
     post:
       operationId: beginPasskeyLogin
@@ -452,6 +462,12 @@ components:
         host: { type: string, description: The server of a participant's administrator }
         write: { type: boolean }
         oidc: { type: boolean, description: Whether an OIDC provider is set }
+    LoginMethods:
+      type: object
+      required: [relay, oidc]
+      properties:
+        relay: { type: string, description: The relay's host }
+        oidc: { type: boolean, description: Whether an OIDC provider is set; a passkey always works }
     Redirect:
       type: object
       required: [redirect]

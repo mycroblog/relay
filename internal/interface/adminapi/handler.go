@@ -58,6 +58,7 @@ var _ ServerInterface = (*API)(nil)
 
 // public are the operations open to everyone: those of api/admin.yaml with `security: []`.
 var public = map[string]bool{
+	"GET " + BaseURL + "/login/methods":          true,
 	"POST " + BaseURL + "/login/passkey/begin":   true,
 	"POST " + BaseURL + "/login/passkey/finish":  true,
 	"POST " + BaseURL + "/login/oidc/begin":      true,

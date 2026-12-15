@@ -8,9 +8,11 @@ vars:
 
 tasks:
   gen:
-    desc: Generate the code that the repository keeps (sqlc, oapi-codegen)
+    desc: Generate the code that the repository keeps (sqlc, oapi-codegen, openapi-typescript)
+    deps: [web-deps]
     sources: [sqlc.yaml, schema/**/*.sql, queries/**/*.sql, api/*.yaml]
     cmds:
+      - cd web && bun run gen
       - "{{.TOOL}} sqlc generate"
       - "{{.TOOL}} oapi-codegen -config api/oapi-codegen.yaml api/admin.yaml"
 
@@ -22,6 +24,33 @@ tasks:
       - sed 's#^output:.*#output:\ .task/api.gen.go#' api/oapi-codegen.yaml > .task/oapi-codegen.yaml
       - "{{.TOOL}} oapi-codegen -config .task/oapi-codegen.yaml api/admin.yaml"
       - cmp .task/api.gen.go internal/interface/adminapi/api.gen.go
+
+  web-deps:
+    desc: Install what the admin screen is built with
+    dir: web
+    sources: [package.json, bun.lock]
+    generates: [node_modules/.bin/vite]
+    cmds:
+      - bun install --frozen-lockfile
+
+  web:
+    desc: Build the admin screen into web/dist, which the binary holds (ADR-0014)
+    deps: [web-deps]
+    dir: web
+    sources: [index.html, vite.config.ts, tsconfig.json, package.json, bun.lock, public/**/*, public/.gitkeep, src/**/*]
+    generates: [dist/index.html]
+    cmds:
+      - bun run build
+
+  check-web:
+    desc: Check the types of the admin screen, that its API types are fresh, and that it builds
+    deps: [web-deps]
+    cmds:
+      - mkdir -p .task
+      - cd web && bun x openapi-typescript ../api/admin.yaml -o ../.task/api.gen.ts
+      - cmp .task/api.gen.ts web/src/api.gen.ts
+      - cd web && bun run check
+      - task: web
 
   lint:
     desc: Vet and lint
@@ -51,11 +80,13 @@ tasks:
     desc: Everything CI checks
     cmds:
       - task: check-gen
+      - task: check-web
       - task: lint
       - task: test
 
   build:
-    desc: Build the binary
+    desc: Build the binary, with the admin screen
+    deps: [web]
     cmds:
       - CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/mycroblog/relay/internal/platform/process.Version={{.VERSION | default "dev"}}" -o bin/relay ./cmd/relay
 

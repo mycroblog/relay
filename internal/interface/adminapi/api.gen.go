@@ -344,6 +344,15 @@ type Keys struct {
 	Previous *string  `json:"previous,omitempty"`
 }
 
+// LoginMethods defines model for LoginMethods.
+type LoginMethods struct {
+	// Oidc Whether an OIDC provider is set; a passkey always works
+	Oidc bool `json:"oidc"`
+
+	// Relay The relay's host
+	Relay string `json:"relay"`
+}
+
 // Me defines model for Me.
 type Me struct {
 	// Host The server of a participant's administrator
@@ -657,6 +666,9 @@ type ServerInterface interface {
 	// EndRotation End a change of keys before every participant switched
 	// (POST /keys/end-rotation)
 	EndRotation(w http.ResponseWriter, r *http.Request)
+	// GetLoginMethods The ways that an operator can log in
+	// (GET /login/methods)
+	GetLoginMethods(w http.ResponseWriter, r *http.Request)
 	// BeginOIDC Start a login with the OIDC provider, an enrollment with it, or a link of an account to the operator
 	// (POST /login/oidc/begin)
 	BeginOIDC(w http.ResponseWriter, r *http.Request)
@@ -977,6 +989,20 @@ func (siw *ServerInterfaceWrapper) EndRotation(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.EndRotation(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetLoginMethods operation middleware
+func (siw *ServerInterfaceWrapper) GetLoginMethods(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetLoginMethods(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1716,6 +1742,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me", wrapper.GetMe)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/logout", wrapper.Logout)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/login/methods", wrapper.GetLoginMethods)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/login/passkey/begin", wrapper.BeginPasskeyLogin)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/login/passkey/finish", wrapper.FinishPasskeyLogin)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/login/oidc/begin", wrapper.BeginOIDC)
