@@ -14,6 +14,7 @@
 | スキーマの適用（ADR-0003 §4） | schemycro。`relay schema apply` で明示的に適用する |
 | 管理 API の仕様（[ADR-0009](0009-administration.md) §5） | OpenAPI 3。サーバーは oapi-codegen、画面の型は openapi-typescript で作る |
 | 管理画面 | React と Vite。パッケージの管理と実行は bun |
+| 運営者のログイン（[ADR-0009](0009-administration.md) §2） | パスキーは go-webauthn、OIDC は go-oidc と golang.org/x/oauth2 |
 | 作業の手順 | Taskfile（go-task） |
 | ライセンス | AGPL-3.0-only |
 

@@ -1,6 +1,6 @@
 # ADR-0006: 参加
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-13
 - Deciders: @rosylilly
 

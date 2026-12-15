@@ -1,6 +1,6 @@
 # ADR-0007: 相手の能力と渡し方
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-13
 - Deciders: @rosylilly
 
