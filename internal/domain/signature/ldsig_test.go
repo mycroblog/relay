@@ -53,7 +53,13 @@ func TestVerifyLDRealSignatures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			v, err := signature.VerifyLD(f.Activity, key, time.Now(), signature.DefaultLimits)
+			// At the time it was captured: a signature that expires does not hold for ever.
+			at, err := time.Parse(time.RFC3339, s.Created)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at = at.Add(time.Minute)
+			v, err := signature.VerifyLD(f.Activity, key, at, signature.DefaultLimits)
 			if v != signature.Valid {
 				t.Fatalf("%s: %v", v, err)
 			}
@@ -64,7 +70,7 @@ func TestVerifyLDRealSignatures(t *testing.T) {
 			}
 			d["id"] = d["id"].(string) + "x"
 			changed, _ := json.Marshal(d)
-			if v, _ := signature.VerifyLD(changed, key, time.Now(), signature.DefaultLimits); v != signature.Invalid {
+			if v, _ := signature.VerifyLD(changed, key, at, signature.DefaultLimits); v != signature.Invalid {
 				t.Errorf("a changed id: %s", v)
 			}
 		})
