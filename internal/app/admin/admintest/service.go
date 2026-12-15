@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -440,7 +441,22 @@ func serverLogins(t *testing.T, svc *app.Service, servers *Servers, txt map[stri
 	}
 
 	// Misskey: MiAuth.
-	approved := `{"ok":true,"token":"t","user":{"username":"root","isAdmin":true}}`
+	// The check shows the user as others see them, without isAdmin; the user's own i has it.
+	approved := `{"ok":true,"token":"mi-token","user":{"username":"root"}}`
+	isAdmin, revoked := true, 0
+	withToken := func(f func() (int, string)) func(outbound.Request) (int, string) {
+		return func(r outbound.Request) (int, string) {
+			var b struct{ I string }
+			if json.Unmarshal(r.Body, &b) != nil || b.I != "mi-token" {
+				return 401, `{}`
+			}
+			return f()
+		}
+	}
+	servers.Handle(http.MethodPost, "https://miss.example/api/i", withToken(func() (int, string) {
+		return 200, fmt.Sprintf(`{"username":"root","isAdmin":%t}`, isAdmin)
+	}))
+	servers.Handle(http.MethodPost, "https://miss.example/api/i/revoke-token", withToken(func() (int, string) { revoked++; return 204, "" }))
 	l, err = svc.BeginServerLogin(ctx, "miss.example", app.ByAccount)
 	if err != nil {
 		t.Fatal(err)
@@ -455,11 +471,25 @@ func serverLogins(t *testing.T, svc *app.Service, servers *Servers, txt map[stri
 	if _, err := svc.FinishServerLogin(ctx, l.Secret, url.Values{"session": {"other"}}); !errors.Is(err, app.ErrCeremony) {
 		t.Fatal(err)
 	}
-	l, _ = svc.BeginServerLogin(ctx, "miss.example", app.ByAccount)
-	u, _ = url.Parse(l.Redirect)
-	session = strings.TrimPrefix(u.Path, "/miauth/")
-	servers.Handle(http.MethodPost, "https://miss.example/api/miauth/"+session+"/check", func(outbound.Request) (int, string) { return 200, approved })
-	if login, err := svc.FinishServerLogin(ctx, l.Secret, url.Values{"session": {session}}); err != nil || login.Who.Host != "miss.example" || login.Who.Name != "root@miss.example" {
+	again := func() (string, string) {
+		t.Helper()
+		l, err := svc.BeginServerLogin(ctx, "miss.example", app.ByAccount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(l.Redirect)
+		session := strings.TrimPrefix(u.Path, "/miauth/")
+		servers.Handle(http.MethodPost, "https://miss.example/api/miauth/"+session+"/check", func(outbound.Request) (int, string) { return 200, approved })
+		return l.Secret, session
+	}
+	isAdmin = false
+	secret, session := again()
+	if _, err := svc.FinishServerLogin(ctx, secret, url.Values{"session": {session}}); !errors.Is(err, app.ErrNotAdministrator) || revoked != 1 {
+		t.Fatalf("a user that is no administrator: %v, %d tokens revoked", err, revoked)
+	}
+	isAdmin = true
+	secret, session = again()
+	if login, err := svc.FinishServerLogin(ctx, secret, url.Values{"session": {session}}); err != nil || login.Who.Host != "miss.example" || login.Who.Name != "root@miss.example" {
 		t.Fatal(login, err)
 	}
 

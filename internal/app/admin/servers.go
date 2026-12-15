@@ -391,15 +391,28 @@ func (s *Service) finishMiAuth(ctx context.Context, c ceremony, query url.Values
 	if query.Get("session") != c.Session {
 		return false, "", ErrCeremony
 	}
+	base := "https://" + c.Host + "/api/"
 	var check struct {
-		OK   bool            `json:"ok"`
-		User json.RawMessage `json:"user"`
+		OK    bool   `json:"ok"`
+		Token string `json:"token"`
 	}
-	if err := s.call(ctx, http.MethodPost, "https://"+c.Host+"/api/miauth/"+c.Session+"/check", map[string]any{}, &check); err != nil {
+	if err := s.call(ctx, http.MethodPost, base+"miauth/"+c.Session+"/check", map[string]any{}, &check); err != nil {
 		return false, "", fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	}
-	if !check.OK || len(check.User) == 0 {
+	if !check.OK || check.Token == "" {
 		return false, "", errors.Join(ErrUnauthenticated, errors.New("MiAuth was not approved"))
 	}
-	return admin.MisskeyAdministrator(check.User)
+	// The token revokes itself. Versions that keep that from applications leave a token that reads the account.
+	defer func() {
+		ctx := context.WithoutCancel(ctx)
+		if err := s.call(ctx, http.MethodPost, base+"i/revoke-token", map[string]any{"i": check.Token, "token": check.Token}, nil); err != nil {
+			s.log().InfoContext(ctx, "a participant's token was not revoked", "host", c.Host, "error", err)
+		}
+	}()
+	// The check tells who approved as others see them, without isAdmin: only the user's own i has it.
+	var user json.RawMessage
+	if err := s.call(ctx, http.MethodPost, base+"i", map[string]any{"i": check.Token}, &user); err != nil {
+		return false, "", fmt.Errorf("%w: %w", ErrUnauthenticated, err)
+	}
+	return admin.MisskeyAdministrator(user)
 }
