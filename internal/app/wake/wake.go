@@ -23,6 +23,6 @@ type Bell interface {
 	Woken(t Topic) <-chan struct{}
 	// Tell tells every process.
 	Tell(t Topic)
-	// Told returns a new receiver of what is told about the topic, until done is closed.
+	// Told returns a new receiver of what is told about the topic. It is closed once done is closed.
 	Told(t Topic, done <-chan struct{}) <-chan struct{}
 }

@@ -72,6 +72,7 @@ func (m *Memory) Told(t port.Topic, done <-chan struct{}) <-chan struct{} {
 		<-done
 		m.mu.Lock()
 		delete(m.told[t], c)
+		close(c) // nobody sends any more: Tell sends under the lock, to those in the set
 		m.mu.Unlock()
 	}()
 	return c

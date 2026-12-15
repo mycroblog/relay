@@ -36,5 +36,9 @@ func TestMemory(t *testing.T) {
 		t.Fatal("told to everyone")
 	}
 	close(done)
+	for range x { // ends: the receiver is closed
+	}
+	for range y {
+	}
 	m.Tell(port.Participation) // no one listens: nothing blocks
 }
