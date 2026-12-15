@@ -16,8 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mycroblog/relay/internal/adapter/googletoken"
 	"github.com/mycroblog/relay/internal/app/delivery"
+	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/app/wake"
+	"github.com/mycroblog/relay/internal/interface/push"
 	"github.com/mycroblog/relay/internal/platform/config"
 )
 
@@ -42,16 +45,21 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	log.InfoContext(ctx, "relay keys", "current", keys.Current().KeyID, "older", len(keys.Older()))
-	m, err := assemble(cfg, log, db, keys)
+	s, err := storesOf(db)
+	if err != nil {
+		return err
+	}
+	parts, err := newParts(ctx, cfg, log, db, s)
+	if err != nil {
+		return err
+	}
+	defer parts.conns.Close()
+	m, err := assemble(cfg, log, s, keys, parts)
 	if err != nil {
 		return err
 	}
 	defer m.client.Close()
 	// A new key begins a change of keys; without the one before it, the relay does not start (ADR-0005 §6).
-	s, err := storesOf(db)
-	if err != nil {
-		return err
-	}
 	if err := m.rotation.Start(ctx, inboxes(s.participation)); err != nil {
 		return err
 	}
@@ -61,13 +69,26 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	mux.HandleFunc("GET /livez", p.livez)
 	mux.HandleFunc("GET /readyz", p.readyz)
 	m.routes(cfg, mux)
+	// Where requests start the delivery, nothing runs beside them (ADR-0013 §1).
+	pushed := cfg.Brokers.Push.URL != ""
+	var handler http.Handler = mux
+	if pushed {
+		if handler, err = p.push(ctx, m, parts, mux); err != nil {
+			return err
+		}
+		defer func() {
+			for _, d := range parts.presence {
+				d.Leave(ctx)
+			}
+		}()
+	}
 
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.Listen)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -83,7 +104,16 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	// within the time the environment allows (NFR-REL-6).
 	stopDelivery := make(chan struct{})
 	var deliverers sync.WaitGroup
-	if cfg.Has(config.RoleDelivery) {
+	if !pushed {
+		workers.Go(func() { parts.bell.Run(work) })
+		for _, d := range parts.presence {
+			workers.Go(func() { d.Run(work) })
+		}
+	}
+	if cfg.Has(config.RoleDelivery) && !pushed {
+		if parts.ingest != nil {
+			workers.Go(func() { parts.ingest(work) })
+		}
 		workers.Go(func() { m.responder.Run(work, m.bell.Woken(wake.Responses)) })
 		workers.Go(func() { m.software.Run(work) })
 		workers.Go(func() { m.patrol.Run(work) })
@@ -99,7 +129,7 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		}
 		deliverers.Go(func() { m.reserver.Run(work, stopDelivery) })
 	}
-	if cfg.Has(config.RoleIntake) {
+	if cfg.Has(config.RoleIntake) && !pushed {
 		workers.Go(func() { m.sweeper.Run(work) })
 	}
 	defer func() {
@@ -125,7 +155,7 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 			"url", u)
 	}
 	p.ready.Store(true)
-	log.InfoContext(ctx, "relay started", "version", Version, "host", cfg.Host, "roles", cfg.Roles, "listen", l.Addr().String(), "database", cfg.Database)
+	log.InfoContext(ctx, "relay started", "version", Version, "host", cfg.Host, "roles", cfg.Roles, "listen", l.Addr().String(), "database", cfg.Database, "log", cfg.Brokers.Log, "inlet", cfg.Brokers.Inlet, "wake", cfg.Brokers.Wake)
 
 	select {
 	case err := <-served:
@@ -190,4 +220,37 @@ func (p *Process) readyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write([]byte("ok\n"))
+}
+
+// verifyForTests takes the place of the check of Google's tokens, in the tests of this package only.
+var verifyForTests func(ctx context.Context, token string) error
+
+// push makes the handler of a process that works only while it answers requests: the entrance that starts the
+// delivery, and around every entrance, the wake-ups and the word that the process runs, before the answer ends.
+func (p *Process) push(ctx context.Context, m *modules, parts *parts, mux *http.ServeMux) (http.Handler, error) {
+	if p.cfg.Has(config.RoleDelivery) {
+		v, err := googletoken.New(ctx, p.cfg.Brokers.Push.Audience, p.cfg.Brokers.Push.ServiceAccount)
+		if err != nil {
+			return nil, err
+		}
+		verify := v.Verify
+		if verifyForTests != nil {
+			verify = verifyForTests
+		}
+		work := &pass{m: m, wake: func() { parts.bell.Wake(wake.Records) }, stop: ctx.Done()}
+		h := &push.Handler{Verify: verify, Work: work.work, Patrol: work.patrol, Log: p.log}
+		if parts.ingester != nil {
+			h.Record = func(ctx context.Context, a recordlog.Arrival) error {
+				return parts.ingester.Ingest(ctx, []recordlog.Arrival{a})
+			}
+		}
+		h.Register(mux)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, d := range parts.presence {
+			d.Beat(r.Context())
+		}
+		mux.ServeHTTP(w, r)
+		parts.bell.Flush(context.WithoutCancel(r.Context()))
+	}), nil
 }

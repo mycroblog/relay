@@ -13,9 +13,7 @@ import (
 	"time"
 
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite"
-	limitsadapter "github.com/mycroblog/relay/internal/adapter/limits"
 	outboundadapter "github.com/mycroblog/relay/internal/adapter/outbound"
-	wakeadapter "github.com/mycroblog/relay/internal/adapter/wake"
 	appadmin "github.com/mycroblog/relay/internal/app/admin"
 	"github.com/mycroblog/relay/internal/app/attribute"
 	"github.com/mycroblog/relay/internal/app/delivery"
@@ -75,7 +73,7 @@ type modules struct {
 	responder *participation.Responder
 	software  *participation.SoftwareReader
 	sweeper   intake.Sweeper
-	bell      wake.Bell
+	bell      bell
 	directory *delivery.Directory
 	worker    *delivery.Worker
 	reserver  *delivery.Reserver
@@ -87,16 +85,19 @@ type modules struct {
 	info      *infopage.Page
 }
 
-func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.RelayKeys) (*modules, error) {
-	s, err := storesOf(db)
-	if err != nil {
-		return nil, err
-	}
+// outboundForTests changes how the outbound client connects, in the tests of this package only.
+var outboundForTests func(*outboundadapter.Options)
+
+func assemble(cfg *config.Config, log *slog.Logger, s stores, keys signature.RelayKeys, p *parts) (*modules, error) {
 	now := func() time.Time { return time.Now().UTC() }
-	client := outboundadapter.New(outboundadapter.Options{
+	options := outboundadapter.Options{
 		UserAgent:    activitypub.SoftwareName + "/" + Version + " (+https://" + cfg.Host + "/)",
 		AllowPrivate: cfg.AllowPrivateNetworks,
-	})
+	}
+	if outboundForTests != nil {
+		outboundForTests(&options)
+	}
+	client := outboundadapter.New(options)
 	var mu sync.RWMutex
 	currentKeys := func() signature.RelayKeys { mu.RLock(); defer mu.RUnlock(); return keys }
 	fetcher := &outbound.Fetcher{Client: client, Key: func() signature.Signer { return currentKeys().Current() }, Schemes: s.schemes, Now: now}
@@ -105,8 +106,7 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 	sender := &outbound.Sender{Client: client, Key: rotation.Key, Other: rotation.Other, Schemes: s.schemes, Now: now}
 	rotation.Post = sender
 
-	// Wake-ups within the process: the relay runs as one process until phase 8 brings the others (ADR-0002 §7).
-	bell := &wakeadapter.Memory{}
+	bell := p.bell
 	relay := domain.Relay{
 		Actor: "https://" + cfg.Host + "/actor",
 		NewID: func() string { return "https://" + cfg.Host + "/activities/" + rand.Text() },
@@ -123,17 +123,16 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 	}
 	handler := &activitypub.Handler{
 		Host: cfg.Host, Version: Version, Keys: currentKeys, Participation: svc, Verify: verify,
-		Limits: &limitsadapter.Memory{}, Log: log,
+		Limits: p.limiter, Log: log,
 	}
 	handler.Intake = &intake.Service{
-		Store: s.intake, Log: recordlog.NewBatcher(s.log, appendBatch), Blocked: svc.Blocked, Logger: log, Metrics: metrics,
+		Store: s.intake, Log: recordlog.NewBatcher(p.log, appendBatch), Blocked: svc.Blocked, Logger: log, Metrics: metrics,
 		Authors: func(ctx context.Context, body []byte, host string) kernel.Signatures {
 			return verify.VerifyAuthor(ctx, body, handler.Permit(host)).Signatures()
 		},
-		Wake: func() {
-			bell.Wake(wake.Records)
-			bell.Wake(wake.Attributes)
-		},
+	}
+	if p.ingester == nil {
+		handler.Intake.Wake = p.took // with an inlet, the ingester tells once the record is in the log
 	}
 	rotation.Actor = handler.ActorDocument
 	directory := &delivery.Directory{Load: targets(s.participation)}
@@ -142,7 +141,7 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		return nil, err
 	}
 	worker := &delivery.Worker{
-		Store: s.delivery, Log: s.log, Targets: directory.Targets, Post: sender, Slots: &limitsadapter.MemorySlots{},
+		Store: s.delivery, Log: p.log, Targets: directory.Targets, Post: sender, Slots: p.slots,
 		Relay: deliverydomain.Relay{Actor: relay.Actor, Followers: "https://" + cfg.Host + "/followers", Host: cfg.Host},
 		Pause: func(ctx context.Context, host string) error {
 			_, err := svc.PauseAutomatically(ctx, host)
@@ -153,7 +152,7 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		Attributes: s.attribute,
 	}
 	filler := &attribute.Filler{
-		Store: s.attribute, Log: s.log,
+		Store: s.attribute, Log: p.log,
 		Fetch: func(ctx context.Context, uri string) ([]byte, error) {
 			d, err := fetcher.Fetch(ctx, uri)
 			return d.Body, err
@@ -196,7 +195,7 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 	return &modules{
 		admin: operations,
 		adminAPI: &adminapi.API{
-			Admin: operations, Participation: svc, Intake: handler.Intake, Delivery: &delivery.Admin{Store: s.delivery, Log: s.log},
+			Admin: operations, Participation: svc, Intake: handler.Intake, Delivery: &delivery.Admin{Store: s.delivery, Log: p.log},
 			Rotation: rotation, Origin: operations.Origin, Screen: screen.Path, Logger: log,
 			Sources: []appadmin.Source{
 				{Module: appadmin.Module, List: s.admin.Changes},
@@ -217,9 +216,15 @@ func assemble(cfg *config.Config, log *slog.Logger, db Database, keys signature.
 		directory: directory,
 		worker:    worker,
 		reserver:  &delivery.Reserver{Worker: worker},
-		patrol: &delivery.Patrol{Store: s.delivery, Log: s.log, Targets: directory.Targets,
+		patrol: &delivery.Patrol{Store: s.delivery, Log: p.log, Targets: directory.Targets,
 			Retention: handler.Intake.Retention, Filled: s.attribute.Filled, Logger: log,
 			Sweeps: []func(context.Context) error{
+				func(ctx context.Context) error {
+					if p.ingester == nil {
+						return nil
+					}
+					return p.ingester.Sweep(ctx)
+				},
 				filler.Trim,
 				s.admin.Sweep,
 				func(ctx context.Context) error {

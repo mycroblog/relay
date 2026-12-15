@@ -5,6 +5,7 @@ package process
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/mycroblog/relay/internal/adapter/db/postgres"
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite"
@@ -18,6 +19,13 @@ type Database interface {
 	CheckSchema(ctx context.Context) error
 	ClaimHost(ctx context.Context, host string) error
 	ApplySchema(ctx context.Context, log *slog.Logger, allowDestructive bool) error
+	// ClaimLog and PutLog keep the identity of the log that the positions are of (ADR-0002 §9).
+	ClaimLog(ctx context.Context, identity string) (string, error)
+	PutLog(ctx context.Context, identity string) error
+	// SeeProcess, RemoveProcess and CountProcesses keep which processes run in a role.
+	SeeProcess(ctx context.Context, role, id string, age time.Duration) (int, error)
+	RemoveProcess(ctx context.Context, role, id string) error
+	CountProcesses(ctx context.Context, role string, age time.Duration) (int, error)
 	Close() error
 }
 

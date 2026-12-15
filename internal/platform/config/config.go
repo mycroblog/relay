@@ -55,6 +55,70 @@ const (
 	KeyAWSSecret KeySource = "aws-secrets-manager"
 )
 
+// Part is what takes a part that the relay can hand to a broker (ADR-0002).
+type Part string
+
+// The takers of the parts.
+const (
+	PartNone     Part = "none"
+	PartProcess  Part = "process"
+	PartDatabase Part = "database"
+	PartPostgres Part = "postgres"
+	PartNATS     Part = "nats"
+	PartValkey   Part = "valkey"
+	PartPubSub   Part = "pubsub"
+	PartAWS      Part = "aws"
+)
+
+// Brokers tells which brokers the relay uses, for what, and how to reach them. AWS is reached by the settings of its
+// own SDK.
+type Brokers struct {
+	Log      Part // database or nats (ADR-0002 §4)
+	LogCache Part // none or valkey (§5)
+	Inlet    Part // none, pubsub or aws (§6)
+	Wake     Part // process, postgres, nats, valkey, pubsub or aws (§7)
+	Limits   Part // database or valkey (ADR-0004 §3)
+
+	// Name starts the names of everything that the relay has in a broker.
+	Name string
+
+	NATSURL         string
+	NATSCredentials string // the path of a credentials file; empty for none
+	NATSReplicas    int
+	ValkeyURL       string
+	PubSubProject   string
+	PubSubRegion    string
+
+	Push Push
+}
+
+// Push opens the entrance by which requests start the delivery (ADR-0013 §1). It is closed when URL is empty.
+type Push struct {
+	URL            string // where the entrance is reached, without its path
+	ServiceAccount string // the one whose calls are taken
+	Audience       string // for which the tokens of the calls are
+}
+
+// Uses tells whether the relay uses the broker.
+func (b Brokers) Uses(p Part) bool {
+	return b.Log == p || b.LogCache == p || b.Inlet == p || b.Wake == p || b.Limits == p
+}
+
+// part reads a setting that names a taker.
+func part(to func(c *Config) *Part, takers ...Part) func(c *Config, v string) error {
+	return func(c *Config, v string) error {
+		if !slices.Contains(takers, Part(v)) {
+			names := make([]string, len(takers))
+			for i, t := range takers {
+				names[i] = string(t)
+			}
+			return errors.New("must be one of " + strings.Join(names, ", "))
+		}
+		*to(c) = Part(v)
+		return nil
+	}
+}
+
 // Config is the settings of one process.
 type Config struct {
 	// Host is the public host name of the relay. It is part of the actor's URI, so the database keeps the
@@ -70,6 +134,8 @@ type Config struct {
 
 	Key Key
 
+	Brokers Brokers
+
 	// AdminEnroll issues a one-time URL at the start, with which someone who reads the log becomes an operator
 	// (ADR-0009 §2).
 	AdminEnroll bool
@@ -78,7 +144,7 @@ type Config struct {
 	// Contact is how to reach the operator, for the public page; empty for none (ADR-0009 §7).
 	Contact string
 
-	// AllowPrivateNetworks lets outbound HTTP reach any address and port, for tests only (ADR-0012 §2).
+	// AllowPrivateNetworks lets outbound HTTP reach any address, for tests only (ADR-0012 §2).
 	AllowPrivateNetworks bool
 
 	// ShutdownTimeout is how long a process may take to stop after the signal (ADR-0013 §2).
@@ -190,6 +256,45 @@ var variables = []variable{
 		c.Key.WrapKey = v
 		return CheckWrapKey(v)
 	}},
+	{name: "LOG", def: string(PartDatabase), read: part(func(c *Config) *Part { return &c.Brokers.Log }, PartDatabase, PartNATS)},
+	{name: "LOG_CACHE", def: string(PartNone), read: part(func(c *Config) *Part { return &c.Brokers.LogCache }, PartNone, PartValkey)},
+	{name: "INLET", def: string(PartNone), read: part(func(c *Config) *Part { return &c.Brokers.Inlet }, PartNone, PartPubSub, PartAWS)},
+	{name: "WAKE", read: part(func(c *Config) *Part { return &c.Brokers.Wake }, PartProcess, PartPostgres, PartNATS, PartValkey, PartPubSub, PartAWS)},
+	{name: "LIMITS", def: string(PartDatabase), read: part(func(c *Config) *Part { return &c.Brokers.Limits }, PartDatabase, PartValkey)},
+	{name: "BROKER_NAME", def: "relay", read: func(c *Config, v string) error {
+		if len(v) > 40 || strings.Trim(v, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" || v[0] < 'a' || v[0] > 'z' {
+			return errors.New("must be up to 40 lowercase letters, digits and hyphens, and start with a letter")
+		}
+		c.Brokers.Name = v
+		return nil
+	}},
+	{name: "NATS_URL", read: func(c *Config, v string) error { c.Brokers.NATSURL = v; return nil }},
+	{name: "NATS_CREDENTIALS", read: func(c *Config, v string) error { c.Brokers.NATSCredentials = v; return nil }},
+	{name: "NATS_REPLICAS", def: "3", read: func(c *Config, v string) error {
+		if v != "1" && v != "3" && v != "5" {
+			return errors.New("must be 1, 3 or 5")
+		}
+		c.Brokers.NATSReplicas = int(v[0] - '0')
+		return nil
+	}},
+	{name: "VALKEY_URL", read: func(c *Config, v string) error {
+		if u, err := url.Parse(v); err != nil || u.Host == "" && u.Scheme != "unix" {
+			return errors.New("must be a URL: redis://HOST:PORT, or rediss:// for TLS")
+		}
+		c.Brokers.ValkeyURL = v
+		return nil
+	}},
+	{name: "PUBSUB_PROJECT", read: func(c *Config, v string) error { c.Brokers.PubSubProject = v; return nil }},
+	{name: "PUBSUB_REGION", read: func(c *Config, v string) error { c.Brokers.PubSubRegion = v; return nil }},
+	{name: "PUSH_URL", read: func(c *Config, v string) error {
+		if u, err := url.Parse(v); err != nil || u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" {
+			return errors.New("must be https://HOST, without a path")
+		}
+		c.Brokers.Push.URL = strings.TrimSuffix(v, "/")
+		return nil
+	}},
+	{name: "PUSH_SERVICE_ACCOUNT", read: func(c *Config, v string) error { c.Brokers.Push.ServiceAccount = v; return nil }},
+	{name: "PUSH_AUDIENCE", read: func(c *Config, v string) error { c.Brokers.Push.Audience = v; return nil }},
 	{name: "ADMIN_ENROLL", def: "false", read: func(c *Config, v string) (err error) {
 		c.AdminEnroll, err = strconv.ParseBool(v)
 		return err
@@ -312,6 +417,29 @@ func (c *Config) check() []string {
 	need(k.Wrapped == "" || k.WrapKey != "", "KEY_WRAP_KEY", "required with "+Prefix+"KEY_WRAPPED")
 	need(k.Wrapped == "" || k.Source == KeyEnv, "KEY_WRAPPED", "only with "+Prefix+"KEY_SOURCE=env; a file or a secret holds the wrapped key itself when "+Prefix+"KEY_WRAP_KEY is set")
 	need(k.Source != KeyEnv || k.WrapKey == "" || k.Wrapped != "" && k.PEM == "", "KEY_WRAPPED", "holds the key, and "+Prefix+"KEY_PEM does not, when "+Prefix+"KEY_WRAP_KEY is set")
+	b := &c.Brokers
+	if b.Wake == "" {
+		b.Wake = PartProcess
+		if c.Database == Postgres {
+			b.Wake = PartPostgres
+		}
+	}
+	need(b.Wake != PartPostgres || c.Database == Postgres, "WAKE", "postgres only with "+Prefix+"DATABASE=postgres")
+	need(b.Log == PartDatabase || b.LogCache == PartNone, "LOG_CACHE", "only with "+Prefix+"LOG=database")
+	need(b.Log == PartDatabase || b.Inlet == PartNone, "INLET", "only with "+Prefix+"LOG=database: NATS takes a burst itself")
+	need(!b.Uses(PartNATS) || b.NATSURL != "", "NATS_URL", "required to use NATS")
+	need(!b.Uses(PartValkey) || b.ValkeyURL != "", "VALKEY_URL", "required to use Valkey")
+	need(!b.Uses(PartPubSub) || b.PubSubProject != "", "PUBSUB_PROJECT", "required to use Pub/Sub")
+	need(b.Inlet != PartPubSub || b.PubSubRegion != "", "PUBSUB_REGION", "required with "+Prefix+"INLET=pubsub: the order of an author's posts holds within one region")
+	if p := b.Push; p != (Push{}) {
+		need(p.URL != "", "PUSH_URL", "required with the other PUSH settings")
+		need(p.ServiceAccount != "", "PUSH_SERVICE_ACCOUNT", "required with "+Prefix+"PUSH_URL: no other may call the entrance")
+		need(b.Wake == PartPubSub, "WAKE", "must be pubsub with "+Prefix+"PUSH_URL")
+		need(b.Inlet == PartNone || b.Inlet == PartPubSub, "INLET", "pubsub or none with "+Prefix+"PUSH_URL: nothing would take the records out of another")
+		if p.Audience == "" {
+			b.Push.Audience = p.URL
+		}
+	}
 	if o := c.OIDC; o != (OIDC{}) {
 		need(o.Issuer != "", "OIDC_ISSUER", "required with the other OIDC settings")
 		need(o.ClientID != "", "OIDC_CLIENT_ID", "required with "+Prefix+"OIDC_ISSUER")
