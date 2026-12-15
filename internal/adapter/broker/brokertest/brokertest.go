@@ -78,3 +78,18 @@ func RemoveStreams(t testing.TB, prefix string) {
 		}
 	}
 }
+
+// PubSub points the clients of Pub/Sub that the test makes at the emulator of RELAY_TEST_PUBSUB_HOST.
+func PubSub(t testing.TB) {
+	t.Helper()
+	t.Setenv("PUBSUB_EMULATOR_HOST", variable(t, "RELAY_TEST_PUBSUB_HOST"))
+}
+
+// AWS points the clients of AWS that the test makes at the server of RELAY_TEST_AWS_ENDPOINT.
+func AWS(t testing.TB) {
+	t.Helper()
+	t.Setenv("AWS_ENDPOINT_URL", variable(t, "RELAY_TEST_AWS_ENDPOINT"))
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+}

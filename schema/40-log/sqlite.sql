@@ -29,3 +29,19 @@ CREATE TABLE log_records (
   received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   PRIMARY KEY (partition, position)
 ) STRICT, WITHOUT ROWID;
+
+-- The records that came through an inlet (ADR-0002 §6), so that one that the broker gives twice is appended once.
+-- With an inlet only: one row per post, for a day.
+CREATE TABLE log_ingested (
+  id TEXT PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;
+CREATE INDEX log_ingested_at ON log_ingested (at);
+
+-- The records too large for a message of the inlet: the message only names them.
+CREATE TABLE log_spilled (
+  id TEXT PRIMARY KEY,
+  data BLOB NOT NULL,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;
+CREATE INDEX log_spilled_at ON log_spilled (at);

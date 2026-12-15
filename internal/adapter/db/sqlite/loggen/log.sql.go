@@ -77,6 +77,36 @@ func (q *Queries) Expired(ctx context.Context, arg ExpiredParams) (int64, error)
 	return column_1, err
 }
 
+const forgetIngested = `-- name: ForgetIngested :exec
+DELETE FROM log_ingested WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || CAST(?1 AS TEXT) || ' seconds')
+`
+
+func (q *Queries) ForgetIngested(ctx context.Context, ageSeconds string) error {
+	_, err := q.db.ExecContext(ctx, forgetIngested, ageSeconds)
+	return err
+}
+
+const forgetSpilled = `-- name: ForgetSpilled :exec
+DELETE FROM log_spilled WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || CAST(?1 AS TEXT) || ' seconds')
+`
+
+func (q *Queries) ForgetSpilled(ctx context.Context, ageSeconds string) error {
+	_, err := q.db.ExecContext(ctx, forgetSpilled, ageSeconds)
+	return err
+}
+
+const ingest = `-- name: Ingest :execrows
+INSERT INTO log_ingested (id) VALUES (?1) ON CONFLICT (id) DO NOTHING
+`
+
+func (q *Queries) Ingest(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, ingest, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertRecord = `-- name: InsertRecord :one
 INSERT INTO log_records (partition, position, id, kind, activity, actor, object, sender, visibility, create_activity, relayed,
   ld_signature, proof, body, size)
@@ -195,6 +225,15 @@ func (q *Queries) ReadRecords(ctx context.Context, arg ReadRecordsParams) ([]Rea
 	return items, nil
 }
 
+const removeSpilled = `-- name: RemoveSpilled :exec
+DELETE FROM log_spilled WHERE id = ?1
+`
+
+func (q *Queries) RemoveSpilled(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, removeSpilled, id)
+	return err
+}
+
 const shrinkPartition = `-- name: ShrinkPartition :exec
 UPDATE log_partitions SET bytes = bytes - ?1 WHERE partition = ?2
 `
@@ -218,6 +257,47 @@ func (q *Queries) Size(ctx context.Context) (int64, error) {
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const spill = `-- name: Spill :exec
+INSERT INTO log_spilled (id, data) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING
+`
+
+type SpillParams struct {
+	ID   string
+	Data []byte
+}
+
+func (q *Queries) Spill(ctx context.Context, arg SpillParams) error {
+	_, err := q.db.ExecContext(ctx, spill, arg.ID, arg.Data)
+	return err
+}
+
+const spilled = `-- name: Spilled :many
+SELECT data FROM log_spilled WHERE id = ?1
+`
+
+func (q *Queries) Spilled(ctx context.Context, id string) ([][]byte, error) {
+	rows, err := q.db.QueryContext(ctx, spilled, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		items = append(items, data)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const tail = `-- name: Tail :many

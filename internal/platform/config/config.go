@@ -100,9 +100,11 @@ type Key struct {
 	PEM string
 	// Secret names the secret, for the secret managers: projects/P/secrets/S/versions/V, or an ARN or name.
 	Secret string
-	// Wrapped is the key encrypted by a key management service, as base64; empty when the key is not
-	// wrapped. WrapKey names the key that unwraps it.
-	Wrapped []byte
+	// Wrapped is the key encrypted by a key management service, for KeyEnv: what `relay keys wrap` writes. A
+	// file or a secret holds the same itself when WrapKey is set.
+	Wrapped string
+	// WrapKey names the key that unwraps it: projects/P/locations/L/keyRings/R/cryptoKeys/K of Cloud KMS, or an ARN
+	// or alias/NAME of AWS KMS. Empty when the key is not wrapped.
 	WrapKey string
 }
 
@@ -176,11 +178,18 @@ var variables = []variable{
 	{name: "KEY_PEM", read: func(c *Config, v string) error { c.Key.PEM = v; return nil }},
 	{name: "KEY_SECRET", read: func(c *Config, v string) error { c.Key.Secret = v; return nil }},
 	{name: "KEY_WRAPPED", read: func(c *Config, v string) error {
-		b, err := base64.StdEncoding.DecodeString(v)
-		c.Key.Wrapped = b
-		return err
+		for l := range strings.FieldsSeq(v) {
+			if _, err := base64.StdEncoding.DecodeString(l); err != nil {
+				return err
+			}
+		}
+		c.Key.Wrapped = v
+		return nil
 	}},
-	{name: "KEY_WRAP_KEY", read: func(c *Config, v string) error { c.Key.WrapKey = v; return nil }},
+	{name: "KEY_WRAP_KEY", read: func(c *Config, v string) error {
+		c.Key.WrapKey = v
+		return CheckWrapKey(v)
+	}},
 	{name: "ADMIN_ENROLL", def: "false", read: func(c *Config, v string) (err error) {
 		c.AdminEnroll, err = strconv.ParseBool(v)
 		return err
@@ -216,6 +225,15 @@ var variables = []variable{
 		c.LogLevel = v
 		return nil
 	}},
+}
+
+// CheckWrapKey checks the name of a key of a key management service.
+func CheckWrapKey(v string) error {
+	if strings.HasPrefix(v, "projects/") && strings.Contains(v, "/cryptoKeys/") ||
+		strings.HasPrefix(v, "arn:") && strings.Contains(v, ":kms:") || strings.HasPrefix(v, "alias/") {
+		return nil
+	}
+	return errors.New("must be projects/P/locations/L/keyRings/R/cryptoKeys/K of Cloud KMS, or an ARN or alias/NAME of AWS KMS")
 }
 
 func joinRoles() string {
@@ -287,12 +305,13 @@ func (c *Config) check() []string {
 	case KeyFile:
 		need(k.File != "", "KEY_FILE", "required with "+Prefix+"KEY_SOURCE=file")
 	case KeyEnv:
-		need(k.PEM != "" || len(k.Wrapped) > 0, "KEY_PEM", "required with "+Prefix+"KEY_SOURCE=env, unless "+Prefix+"KEY_WRAPPED holds the key")
+		need(k.PEM != "" || k.Wrapped != "", "KEY_PEM", "required with "+Prefix+"KEY_SOURCE=env, unless "+Prefix+"KEY_WRAPPED holds the key")
 	case KeyGCPSecret, KeyAWSSecret:
 		need(k.Secret != "", "KEY_SECRET", "required with "+Prefix+"KEY_SOURCE="+string(k.Source))
 	}
-	need(len(k.Wrapped) == 0 || k.WrapKey != "", "KEY_WRAP_KEY", "required with "+Prefix+"KEY_WRAPPED")
-	need(len(k.Wrapped) == 0 || k.Source == KeyEnv, "KEY_WRAPPED", "only with "+Prefix+"KEY_SOURCE=env; a file or a secret holds the wrapped key itself when "+Prefix+"KEY_WRAP_KEY is set")
+	need(k.Wrapped == "" || k.WrapKey != "", "KEY_WRAP_KEY", "required with "+Prefix+"KEY_WRAPPED")
+	need(k.Wrapped == "" || k.Source == KeyEnv, "KEY_WRAPPED", "only with "+Prefix+"KEY_SOURCE=env; a file or a secret holds the wrapped key itself when "+Prefix+"KEY_WRAP_KEY is set")
+	need(k.Source != KeyEnv || k.WrapKey == "" || k.Wrapped != "" && k.PEM == "", "KEY_WRAPPED", "holds the key, and "+Prefix+"KEY_PEM does not, when "+Prefix+"KEY_WRAP_KEY is set")
 	if o := c.OIDC; o != (OIDC{}) {
 		need(o.Issuer != "", "OIDC_ISSUER", "required with the other OIDC settings")
 		need(o.ClientID != "", "OIDC_CLIENT_ID", "required with "+Prefix+"OIDC_ISSUER")

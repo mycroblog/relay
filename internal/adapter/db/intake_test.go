@@ -56,3 +56,22 @@ func TestLog(t *testing.T) {
 		recordlogtest.Log(t, recordlog.NewBatcher(d.Log(), 100))
 	})
 }
+
+func TestInbound(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		t.Parallel()
+		d := dbtest.SQLite(t)
+		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
+			t.Fatal(err)
+		}
+		recordlogtest.Inbound(t, d.Log(), d.Log())
+	})
+	t.Run("postgres", func(t *testing.T) {
+		t.Parallel()
+		d := dbtest.Postgres(t)
+		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
+			t.Fatal(err)
+		}
+		recordlogtest.Inbound(t, d.Log(), d.Log())
+	})
+}

@@ -56,3 +56,21 @@ SELECT CAST(coalesce(
    ORDER BY r.position LIMIT 1),
   (SELECT p.last_position FROM log_partitions p WHERE p.partition = @partition),
   0) AS INTEGER);
+
+-- name: Ingest :execrows
+INSERT INTO log_ingested (id) VALUES (@id) ON CONFLICT (id) DO NOTHING;
+
+-- name: ForgetIngested :exec
+DELETE FROM log_ingested WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || CAST(@age_seconds AS TEXT) || ' seconds');
+
+-- name: Spill :exec
+INSERT INTO log_spilled (id, data) VALUES (@id, @data) ON CONFLICT (id) DO NOTHING;
+
+-- name: Spilled :many
+SELECT data FROM log_spilled WHERE id = @id;
+
+-- name: RemoveSpilled :exec
+DELETE FROM log_spilled WHERE id = @id;
+
+-- name: ForgetSpilled :exec
+DELETE FROM log_spilled WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || CAST(@age_seconds AS TEXT) || ' seconds');

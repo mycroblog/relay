@@ -4,6 +4,7 @@
 //
 //	relay serve                              run the roles of RELAY_ROLES
 //	relay schema apply [-allow-destructive]  bring the database to this version's schema
+//	relay keys wrap <key>                    encrypt the keys in PEM of the standard input with a key of a KMS (ADR-0005 §6)
 //	relay admin ...                          operate a running relay through its admin API (ADR-0009 §3)
 //	relay version                            print the version
 //
@@ -39,6 +40,7 @@ func main() {
 const usage = `usage:
   relay serve
   relay schema apply [-allow-destructive]
+  relay keys wrap <key of a KMS> < key.pem
   relay admin <command>                     (relay admin help lists the commands)
   relay version`
 
@@ -67,6 +69,20 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		return process.Serve(ctx, cfg, log)
 	case "admin":
 		return admincli.Run(ctx, args[1:], environ, stdout)
+	case "keys":
+		if len(args) != 3 || args[1] != "wrap" {
+			return errors.New(usage)
+		}
+		in, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		if err != nil {
+			return err
+		}
+		out, err := process.WrapKeys(ctx, args[2], in)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(stdout, out)
+		return err
 	case "schema":
 		fs := flag.NewFlagSet("schema apply", flag.ContinueOnError)
 		fs.SetOutput(stderr)

@@ -232,3 +232,75 @@ func concurrent(t *testing.T, l recordlog.Log) {
 		seen[r.ID] = true
 	}
 }
+
+// Inbound checks the side of the log that an inlet needs: l and in are one log that holds nothing.
+func Inbound(t *testing.T, l recordlog.Log, in recordlog.Inbound) {
+	ctx := t.Context()
+	first, err := in.AppendOnce(ctx, []kernel.Record{record(1, 1), record(2, 2), record(1, 3)})
+	if err != nil || first[0].Position != 1 || first[1].Position != 1 || first[2].Position != 2 {
+		t.Fatalf("%+v %v", first, err)
+	}
+	// Given again, with one that is new, and twice in one call.
+	again, err := in.AppendOnce(ctx, []kernel.Record{record(1, 3), record(1, 4), record(1, 4), record(1, 1)})
+	if err != nil || len(again) != 4 || again[0].Position != 0 || again[1].Position != 3 || again[2].Position != 0 || again[3].Position != 0 {
+		t.Fatalf("%+v %v", again, err)
+	}
+	if rs, err := l.Read(ctx, 1, 0, 10); err != nil || len(rs) != 3 || !same(rs[2], again[1]) {
+		t.Fatalf("%+v %v", rs, err)
+	}
+	// The same records from many at once, each in its own order.
+	var wg sync.WaitGroup
+	for w := range 6 {
+		wg.Go(func() {
+			var rs []kernel.Record
+			for i := range 20 {
+				rs = append(rs, record(3, 100+(i*7+w*3)%20))
+			}
+			if _, err := in.AppendOnce(ctx, rs); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if rs, err := l.Read(ctx, 3, 0, 100); err != nil || len(rs) != 20 || rs[19].Position != 20 {
+		t.Fatal(len(rs), err)
+	}
+
+	id := record(1, 5).ID
+	if _, found, err := in.Spilled(ctx, id); err != nil || found {
+		t.Fatal(found, err)
+	}
+	for range 2 {
+		if err := in.Spill(ctx, id, []byte{1, 0, 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d, found, err := in.Spilled(ctx, id); err != nil || !found || !bytes.Equal(d, []byte{1, 0, 2}) {
+		t.Fatal(d, found, err)
+	}
+	if err := in.ForgetInbound(ctx, time.Hour, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := in.Spilled(ctx, id); err != nil || !found {
+		t.Fatal("forgotten before its time", err)
+	}
+	if err := in.RemoveSpilled(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := in.Spilled(ctx, id); err != nil || found {
+		t.Fatal(found, err)
+	}
+	if err := in.Spill(ctx, id, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := in.ForgetInbound(ctx, 10*time.Millisecond, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := in.Spilled(ctx, id); err != nil || found {
+		t.Fatal("not forgotten", err)
+	}
+	if rs, err := in.AppendOnce(ctx, []kernel.Record{record(1, 1)}); err != nil || rs[0].Position != 4 {
+		t.Fatalf("a forgotten id is new again: %+v %v", rs, err)
+	}
+}

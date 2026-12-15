@@ -24,62 +24,144 @@ func int4(n int) int32 { return int32(min(max(n, math.MinInt32), math.MaxInt32))
 // Log is the log in the database (ADR-0002 §4).
 type Log struct{ db *DB }
 
-var _ recordlog.Log = Log{}
+var (
+	_ recordlog.Log     = Log{}
+	_ recordlog.Inbound = Log{}
+)
 
 // Log returns the log in the database.
 func (d *DB) Log() Log { return Log{d} }
 
 func (l Log) q() *loggen.Queries { return loggen.New(l.db.Pool) }
 
-// Append implements recordlog.Log. The partitions are advanced in their order, so that two appends do not wait for
-// each other's rows.
+// Append implements recordlog.Log.
 func (l Log) Append(ctx context.Context, records []kernel.Record) ([]kernel.Record, error) {
 	out := slices.Clone(records)
-	order := make([]int, len(out))
-	for i := range order {
-		order[i] = i
+	all := make([]int, len(out))
+	for i := range all {
+		all[i] = i
 	}
+	if err := pgx.BeginFunc(ctx, l.db.Pool, func(tx pgx.Tx) error { return appendTo(ctx, loggen.New(tx), out, all) }); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// appendTo appends the records of out that order names, and sets their positions and times. The partitions are
+// advanced in their order, so that two appends do not wait for each other's rows.
+func appendTo(ctx context.Context, q *loggen.Queries, out []kernel.Record, order []int) error {
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(out[a].Partition, out[b].Partition) })
-	err := pgx.BeginFunc(ctx, l.db.Pool, func(tx pgx.Tx) error {
-		q := loggen.New(tx)
-		for start := 0; start < len(order); {
-			p := out[order[start]].Partition
-			end, bytes := start, int64(0)
-			for end < len(order) && out[order[end]].Partition == p {
-				bytes += out[order[end]].Size()
-				end++
-			}
-			last, err := q.AdvancePartition(ctx, loggen.AdvancePartitionParams{Partition: int4(p), Count: int64(end - start), Bytes: bytes})
+	for start := 0; start < len(order); {
+		p := out[order[start]].Partition
+		end, bytes := start, int64(0)
+		for end < len(order) && out[order[end]].Partition == p {
+			bytes += out[order[end]].Size()
+			end++
+		}
+		last, err := q.AdvancePartition(ctx, loggen.AdvancePartitionParams{Partition: int4(p), Count: int64(end - start), Bytes: bytes})
+		if err != nil {
+			return err
+		}
+		pos := last - int64(end-start)
+		for _, i := range order[start:end] {
+			pos++
+			r := &out[i]
+			id, err := uuid.Parse(r.ID)
 			if err != nil {
 				return err
 			}
-			pos := last - int64(end-start)
-			for _, i := range order[start:end] {
-				pos++
-				r := &out[i]
-				id, err := uuid.Parse(r.ID)
-				if err != nil {
-					return err
-				}
-				r.Position = pos
-				r.Received, err = q.InsertRecord(ctx, loggen.InsertRecordParams{
-					Partition: int4(p), Position: pos, ID: pgtype.UUID{Bytes: id, Valid: true}, Kind: string(r.Kind),
-					Activity: r.Activity, Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: string(r.Visibility), CreateActivity: r.Create,
-					Relayed: r.Relayed, LdSignature: string(r.Signatures.LD), Proof: string(r.Signatures.Proof), Body: r.Body, Size: r.Size(),
-				})
-				if err != nil {
-					return err
-				}
-				r.Received = r.Received.UTC()
+			r.Position = pos
+			r.Received, err = q.InsertRecord(ctx, loggen.InsertRecordParams{
+				Partition: int4(p), Position: pos, ID: pgtype.UUID{Bytes: id, Valid: true}, Kind: string(r.Kind),
+				Activity: r.Activity, Actor: r.Actor, Object: r.Object, Sender: r.Sender, Visibility: string(r.Visibility), CreateActivity: r.Create,
+				Relayed: r.Relayed, LdSignature: string(r.Signatures.LD), Proof: string(r.Signatures.Proof), Body: r.Body, Size: r.Size(),
+			})
+			if err != nil {
+				return err
 			}
-			start = end
+			r.Received = r.Received.UTC()
 		}
-		return nil
+		start = end
+	}
+	return nil
+}
+
+// AppendOnce implements recordlog.Inbound.
+func (l Log) AppendOnce(ctx context.Context, records []kernel.Record) ([]kernel.Record, error) {
+	out := slices.Clone(records)
+	byID := make([]int, len(out))
+	for i := range byID {
+		byID[i] = i
+	}
+	// In the order of the ids, so that two that append the same records do not wait for each other.
+	slices.SortStableFunc(byID, func(a, b int) int { return cmp.Compare(out[a].ID, out[b].ID) })
+	err := pgx.BeginFunc(ctx, l.db.Pool, func(tx pgx.Tx) error {
+		q := loggen.New(tx)
+		var fresh []int
+		for _, i := range byID {
+			id, err := pgUUID(out[i].ID)
+			if err != nil {
+				return err
+			}
+			n, err := q.Ingest(ctx, id)
+			if err != nil {
+				return err
+			}
+			if n == 1 {
+				fresh = append(fresh, i)
+			}
+		}
+		slices.Sort(fresh)
+		return appendTo(ctx, q, out, fresh)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func pgUUID(s string) (pgtype.UUID, error) {
+	id, err := uuid.Parse(s)
+	return pgtype.UUID{Bytes: id, Valid: err == nil}, err
+}
+
+// Spill implements recordlog.Inbound.
+func (l Log) Spill(ctx context.Context, id string, data []byte) error {
+	u, err := pgUUID(id)
+	if err != nil {
+		return err
+	}
+	return l.q().Spill(ctx, loggen.SpillParams{ID: u, Data: data})
+}
+
+// Spilled implements recordlog.Inbound.
+func (l Log) Spilled(ctx context.Context, id string) ([]byte, bool, error) {
+	u, err := pgUUID(id)
+	if err != nil {
+		return nil, false, err
+	}
+	d, err := l.q().Spilled(ctx, u)
+	if err != nil || len(d) == 0 {
+		return nil, false, err
+	}
+	return d[0], true, nil
+}
+
+// RemoveSpilled implements recordlog.Inbound.
+func (l Log) RemoveSpilled(ctx context.Context, id string) error {
+	u, err := pgUUID(id)
+	if err != nil {
+		return err
+	}
+	return l.q().RemoveSpilled(ctx, u)
+}
+
+// ForgetInbound implements recordlog.Inbound.
+func (l Log) ForgetInbound(ctx context.Context, ingested, spilled time.Duration) error {
+	if err := l.q().ForgetIngested(ctx, ingested.Seconds()); err != nil {
+		return err
+	}
+	return l.q().ForgetSpilled(ctx, spilled.Seconds())
 }
 
 // Read implements recordlog.Log.
