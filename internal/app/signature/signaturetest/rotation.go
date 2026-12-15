@@ -18,6 +18,7 @@ import (
 
 	"github.com/mycroblog/relay/internal/app/outbound"
 	app "github.com/mycroblog/relay/internal/app/signature"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 	"github.com/mycroblog/relay/internal/domain/signature"
 )
 
@@ -178,9 +179,11 @@ func Rotation(t *testing.T, s app.RotationStore, rewind func(t *testing.T, d tim
 	if r.Key("a.example").KeyID != second.KeyID {
 		t.Fatal("switched without the Update")
 	}
-	if err := r.End(ctx); err != nil {
+	if err := r.End(kerneltest.Asked(ctx, "key.end-rotation")); err != nil {
 		t.Fatal(err)
 	}
+	kerneltest.Changes(t, app.Module, s.Changes, kerneltest.Want{Action: "key.end-rotation", Target: "key",
+		Before: app.KeyState{Current: third.KeyID, Previous: second.KeyID}, After: app.KeyState{Current: third.KeyID}})
 	use(keys[2])
 	if err := start(); err != nil {
 		t.Fatal(err)

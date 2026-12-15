@@ -98,3 +98,9 @@ SELECT host, moved_at, conditioned FROM participant_moves ORDER BY host, moved_a
 
 -- name: ForgetMoves :execrows
 DELETE FROM participant_moves WHERE moved_at < now() - make_interval(secs => @age_seconds::float8);
+
+-- name: BlockList :many
+SELECT domain, reason, created_at FROM domain_blocks ORDER BY domain;
+
+-- name: Block :one
+SELECT domain, reason, created_at FROM domain_blocks WHERE domain = @domain;

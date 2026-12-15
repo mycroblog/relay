@@ -40,6 +40,41 @@ func (q *Queries) AddMove(ctx context.Context, arg AddMoveParams) error {
 	return err
 }
 
+const block = `-- name: Block :one
+SELECT domain, reason, created_at FROM domain_blocks WHERE domain = $1
+`
+
+func (q *Queries) Block(ctx context.Context, domain string) (DomainBlock, error) {
+	row := q.db.QueryRow(ctx, block, domain)
+	var i DomainBlock
+	err := row.Scan(&i.Domain, &i.Reason, &i.CreatedAt)
+	return i, err
+}
+
+const blockList = `-- name: BlockList :many
+SELECT domain, reason, created_at FROM domain_blocks ORDER BY domain
+`
+
+func (q *Queries) BlockList(ctx context.Context) ([]DomainBlock, error) {
+	rows, err := q.db.Query(ctx, blockList)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DomainBlock{}
+	for rows.Next() {
+		var i DomainBlock
+		if err := rows.Scan(&i.Domain, &i.Reason, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const blocks = `-- name: Blocks :many
 SELECT domain FROM domain_blocks ORDER BY domain
 `

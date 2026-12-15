@@ -11,6 +11,7 @@ import (
 
 	app "github.com/mycroblog/relay/internal/app/participation"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
@@ -22,6 +23,70 @@ func Store(t *testing.T, s app.Store) {
 	t.Run("blocks", func(t *testing.T) { blocks(t, s) })
 	t.Run("software", func(t *testing.T) { software(t, s) })
 	t.Run("conditions", func(t *testing.T) { conditions(t, s) })
+	t.Run("changes", func(t *testing.T) { changes(t, s) })
+}
+
+// changes: what someone asked for is recorded with who, and what the relay changes on its own is not.
+func changes(t *testing.T, s app.Store) {
+	ctx := t.Context()
+	set := app.Settings{JoinMode: participation.Open, DisplayName: "R", Summary: "S"}
+	if err := s.PutSettings(kerneltest.Asked(ctx, "settings.put"), set); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSettings(kerneltest.Asked(ctx, "settings.put"), app.DefaultSettings); err != nil {
+		t.Fatal(err)
+	}
+	host := "changes.example"
+	join(t, s, host, "https://relay.example/actor") // on its own: not recorded
+	accepted := stateOf(t, s, host, participation.Accepted)
+	if _, err := s.Update(kerneltest.Asked(ctx, "participant.refuse"), host, 0, func(cur *participation.Participant) (participation.Participant, []participation.Response, error) {
+		next := *cur
+		next.Approval, next.Delivery = participation.Rejected, ""
+		return next, nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tags := filter.Condition{IncludeTags: []string{"go"}}
+	if err := ignoreFound(s.SetCondition(kerneltest.Asked(ctx, "participant.condition"), host, tags)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddBlock(kerneltest.Asked(ctx, "block.add"), "bad.example", "spam"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddBlock(kerneltest.Asked(ctx, "block.add"), "bad.example", "abuse"); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.BlockList(ctx); err != nil || len(list) != 1 || list[0].Reason != "abuse" || list[0].Created.IsZero() {
+		t.Fatalf("%+v %v", list, err)
+	}
+	if removed, err := s.RemoveBlock(kerneltest.Asked(ctx, "block.remove"), "bad.example"); err != nil || !removed {
+		t.Fatal(removed, err)
+	}
+	if removed, err := s.RemoveBlock(kerneltest.Asked(ctx, "block.remove"), "bad.example"); err != nil || removed {
+		t.Fatal(removed, err) // nothing removed, nothing recorded
+	}
+	kerneltest.Changes(t, app.Module, s.Changes,
+		kerneltest.Want{Action: "block.remove", Target: "bad.example", Before: app.Block{Domain: "bad.example", Reason: "abuse"}},
+		kerneltest.Want{Action: "block.add", Target: "bad.example", Before: app.Block{Domain: "bad.example", Reason: "spam"},
+			After: app.Block{Domain: "bad.example", Reason: "abuse"}},
+		kerneltest.Want{Action: "block.add", Target: "bad.example", After: app.Block{Domain: "bad.example", Reason: "spam"}},
+		kerneltest.Want{Action: "participant.condition", Target: host, Before: filter.Condition{}, After: tags},
+		kerneltest.Want{Action: "participant.refuse", Target: host, Before: accepted, After: stateOf(t, s, host, participation.Rejected)},
+		kerneltest.Want{Action: "settings.put", Target: "settings", Before: set, After: app.DefaultSettings},
+		kerneltest.Want{Action: "settings.put", Target: "settings", Before: app.DefaultSettings, After: set},
+	)
+}
+
+func stateOf(t *testing.T, s app.Store, host string, a participation.Approval) app.State {
+	t.Helper()
+	r, _, err := s.Participant(t.Context(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a != participation.Accepted {
+		return app.State{Approval: a}
+	}
+	return app.State{Approval: a, Delivery: r.Delivery}
 }
 
 func settings(t *testing.T, s app.Store) {

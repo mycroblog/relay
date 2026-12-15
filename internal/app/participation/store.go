@@ -9,15 +9,16 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
 // Settings are how the relay takes new servers and presents its actor.
 type Settings struct {
-	JoinMode    participation.JoinMode
-	DisplayName string // empty: the host
-	Summary     string
+	JoinMode    participation.JoinMode `json:"join_mode"`
+	DisplayName string                 `json:"display_name"` // empty: the host
+	Summary     string                 `json:"summary"`
 }
 
 // DefaultSettings hold until the operator changes them: joining by approval (ADR-0006 §3).
@@ -61,6 +62,30 @@ type Move struct {
 	Conditioned bool      // whether it has a condition after the move
 }
 
+// Block is a blocked domain, with its subdomains (ADR-0006 §3).
+type Block struct {
+	Domain  string    `json:"domain"`
+	Reason  string    `json:"reason"`
+	Created time.Time `json:"-"`
+}
+
+// State is what a change of a participant records of it before and after (ADR-0009 §6).
+type State struct {
+	Approval participation.Approval `json:"approval"`
+	Delivery participation.Delivery `json:"delivery"`
+}
+
+// StateOf is the State of a participant, or nil for none.
+func StateOf(p *participation.Participant) *State {
+	if p == nil {
+		return nil
+	}
+	return &State{Approval: p.Approval, Delivery: p.Delivery}
+}
+
+// Module is the module's name in the record of changes.
+const Module = "participation"
+
 // ErrLeaseLost means that another worker took the response: its lease ran out.
 var ErrLeaseLost = errors.New("the lease of the response was lost")
 
@@ -99,9 +124,14 @@ type Store interface {
 	// ForgetMoves removes the moves older than age.
 	ForgetMoves(ctx context.Context, age time.Duration) error
 
-	// Blocks lists the blocked domains, normalized.
+	// Blocks lists the blocked domains, normalized, and BlockList them with their reasons.
 	Blocks(ctx context.Context) ([]string, error)
+	BlockList(ctx context.Context) ([]Block, error)
 	AddBlock(ctx context.Context, domain, reason string) error
 	// RemoveBlock reports whether the domain was blocked.
 	RemoveBlock(ctx context.Context, domain string) (bool, error)
+
+	// Changes returns a page of the changes recorded, newest first. Every method that changes something records
+	// it, in its transaction, when someone asked for it under the context (kernel.Doing, ADR-0009 §6).
+	Changes(ctx context.Context, q kernel.Changes) ([]kernel.Change, error)
 }

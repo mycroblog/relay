@@ -8,6 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mycroblog/relay/internal/domain/kernel"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mycroblog/relay/internal/adapter/db/postgres/signaturegen"
@@ -59,11 +61,34 @@ func (s RotationStore) Begin(ctx context.Context, current, previous string, host
 // PutCurrent implements app.RotationStore.
 func (s RotationStore) PutCurrent(ctx context.Context, current string) error {
 	return s.inTx(ctx, func(q *signaturegen.Queries) error {
+		var before app.KeyState
+		if rows, err := q.KeyState(ctx); err != nil {
+			return err
+		} else if len(rows) > 0 {
+			before = app.KeyState{Current: rows[0].CurrentKeyID, Previous: rows[0].PreviousKeyID}
+		}
 		if err := q.PutKeyState(ctx, signaturegen.PutKeyStateParams{CurrentKeyID: current}); err != nil {
 			return err
 		}
-		return q.ClearSwitches(ctx)
+		if err := q.ClearSwitches(ctx); err != nil {
+			return err
+		}
+		a, ok := asked(ctx, "key", before, app.KeyState{Current: current})
+		if !ok {
+			return nil
+		}
+		return q.AddChange(ctx, signaturegen.AddChangeParams(a))
 	})
+}
+
+// Changes implements app.RotationStore.
+func (s RotationStore) Changes(ctx context.Context, c kernel.Changes) ([]kernel.Change, error) {
+	at, id := untilParams(c.Until)
+	rows, err := s.q().Changes(ctx, signaturegen.ChangesParams{Target: c.Target, UntilAt: at, UntilID: id, Lim: limitOf(c.Limit)})
+	if err != nil {
+		return nil, err
+	}
+	return changesOf(app.Module, rows, func(r signaturegen.SignatureChange) changeRow { return changeRow(r) })
 }
 
 // Pending implements app.RotationStore.

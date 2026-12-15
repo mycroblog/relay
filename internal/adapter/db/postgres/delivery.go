@@ -9,6 +9,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/mycroblog/relay/internal/domain/kernel"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mycroblog/relay/internal/adapter/db/postgres/deliverygen"
@@ -51,7 +53,30 @@ func (s DeliveryStore) SetWidth(ctx context.Context, w int) error {
 	if !delivery.ValidWidth(w) {
 		return app.ErrWidth
 	}
-	return s.qw().PutWidth(ctx, int4(w))
+	return s.inTx(ctx, func(q *deliverygen.Queries) error {
+		before, err := width(ctx, q)
+		if err != nil {
+			return err
+		}
+		if err := q.PutWidth(ctx, int4(w)); err != nil {
+			return err
+		}
+		a, ok := asked(ctx, "width", before, w)
+		if !ok {
+			return nil
+		}
+		return q.AddChange(ctx, deliverygen.AddChangeParams(a))
+	})
+}
+
+// Changes implements app.Store.
+func (s DeliveryStore) Changes(ctx context.Context, c kernel.Changes) ([]kernel.Change, error) {
+	at, id := untilParams(c.Until)
+	rows, err := s.q().Changes(ctx, deliverygen.ChangesParams{Target: c.Target, UntilAt: at, UntilID: id, Lim: limitOf(c.Limit)})
+	if err != nil {
+		return nil, err
+	}
+	return changesOf(app.Module, rows, func(r deliverygen.DeliveryChange) changeRow { return changeRow(r) })
 }
 
 // Acquire implements app.Store.

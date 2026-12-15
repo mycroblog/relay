@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mycroblog/relay/internal/domain/kernel"
+
 	"github.com/mycroblog/relay/internal/app/outbound"
 	"github.com/mycroblog/relay/internal/domain/signature"
 )
@@ -31,9 +33,12 @@ const (
 // KeyState is what the relay keeps of its own key: the one in use when it last started, and the one it is changing
 // from, while a change goes on.
 type KeyState struct {
-	Current  string
-	Previous string
+	Current  string `json:"current"`
+	Previous string `json:"previous,omitempty"`
 }
+
+// Module is the module's name in the record of changes.
+const Module = "signature"
 
 // Switch is a participant still on the old key.
 type Switch struct {
@@ -48,8 +53,11 @@ type RotationStore interface {
 	KeyState(ctx context.Context) (KeyState, error)
 	// Begin records the key in use and the one it changes from, with the participants to switch.
 	Begin(ctx context.Context, current, previous string, hosts map[string]string) error
-	// PutCurrent records the key in use, and that no change goes on.
+	// PutCurrent records the key in use, and that no change goes on. It records the change, in its transaction,
+	// when someone asked for it under the context (ADR-0009 §6).
 	PutCurrent(ctx context.Context, current string) error
+	// Changes returns a page of the changes recorded, newest first.
+	Changes(ctx context.Context, q kernel.Changes) ([]kernel.Change, error)
 	// Pending returns the participants still on the old key.
 	Pending(ctx context.Context) ([]string, error)
 	// Due claims the participants whose Update is to send, or whose switch has come, for hold.

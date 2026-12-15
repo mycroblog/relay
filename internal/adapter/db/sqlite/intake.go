@@ -13,6 +13,7 @@ import (
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite/intakegen"
 	app "github.com/mycroblog/relay/internal/app/intake"
 	"github.com/mycroblog/relay/internal/domain/intake"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 )
 
@@ -35,7 +36,11 @@ func key(s string) []byte {
 
 // Settings implements app.Store.
 func (s IntakeStore) Settings(ctx context.Context) (app.Settings, error) {
-	r, err := s.q().Settings(ctx)
+	return settings(ctx, s.q())
+}
+
+func settings(ctx context.Context, q *intakegen.Queries) (app.Settings, error) {
+	r, err := q.Settings(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return app.DefaultSettings, nil
 	}
@@ -50,14 +55,50 @@ func (s IntakeStore) Settings(ctx context.Context) (app.Settings, error) {
 		AttributeRetention: time.Duration(r.AttributeRetentionSeconds) * time.Second}, nil
 }
 
+// inTx runs f in a transaction, and commits when it returns nil.
+func (s IntakeStore) inTx(ctx context.Context, f func(q *intakegen.Queries) error) error {
+	tx, err := s.db.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	q := intakegen.New(tx)
+	if err := f(q); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	return tx.Commit()
+}
+
 // PutSettings implements app.Store.
 func (s IntakeStore) PutSettings(ctx context.Context, v app.Settings) error {
 	c, err := json.Marshal(v.Condition)
 	if err != nil {
 		return err
 	}
-	return s.qw().PutSettings(ctx, intakegen.PutSettingsParams{Condition: string(c), RetentionSeconds: int64(v.Retention / time.Second), LogLimit: v.LogLimit,
-		AttributeRetentionSeconds: int64(v.AttributeRetention / time.Second)})
+	return s.inTx(ctx, func(q *intakegen.Queries) error {
+		before, err := settings(ctx, q)
+		if err != nil {
+			return err
+		}
+		if err := q.PutSettings(ctx, intakegen.PutSettingsParams{Condition: string(c), RetentionSeconds: int64(v.Retention / time.Second),
+			LogLimit: v.LogLimit, AttributeRetentionSeconds: int64(v.AttributeRetention / time.Second)}); err != nil {
+			return err
+		}
+		a, ok := asked(ctx, "settings", app.StateOf(before), app.StateOf(v))
+		if !ok {
+			return nil
+		}
+		return q.AddChange(ctx, intakegen.AddChangeParams(a))
+	})
+}
+
+// Changes implements app.Store.
+func (s IntakeStore) Changes(ctx context.Context, c kernel.Changes) ([]kernel.Change, error) {
+	at, id := untilParams(c.Until)
+	rows, err := s.q().Changes(ctx, intakegen.ChangesParams{Target: c.Target, UntilAt: at, UntilID: id, Lim: limitOf(c.Limit)})
+	if err != nil {
+		return nil, err
+	}
+	return changesOf(app.Module, rows, func(r intakegen.IntakeChange) changeRow { return changeRow(r) })
 }
 
 // Claim implements app.Store. The write connection makes the hold and the look at the state one step.

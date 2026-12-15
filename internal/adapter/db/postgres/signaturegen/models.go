@@ -3,3 +3,19 @@
 //   sqlc v1.31.1
 
 package signaturegen
+
+import (
+	"time"
+)
+
+type SignatureChange struct {
+	ID        int64
+	ChangedAt time.Time
+	WhoKind   string
+	WhoID     string
+	WhoName   string
+	Action    string
+	Target    string
+	OldValue  string
+	NewValue  string
+}

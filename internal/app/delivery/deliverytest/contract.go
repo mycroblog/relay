@@ -14,6 +14,7 @@ import (
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/domain/delivery"
 	"github.com/mycroblog/relay/internal/domain/kernel"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
 // Env is a store and a log on one database that holds nothing yet.
@@ -49,12 +50,13 @@ func width(t *testing.T, e Env) {
 			t.Fatal(w, err)
 		}
 	}
-	if err := e.Store.SetWidth(ctx, 4); err != nil {
+	if err := e.Store.SetWidth(kerneltest.Asked(ctx, "width.set"), 4); err != nil {
 		t.Fatal(err)
 	}
 	if w, err := e.Store.Width(ctx); err != nil || w != 4 {
 		t.Fatal(w, err)
 	}
+	kerneltest.Changes(t, app.Module, e.Store.Changes, kerneltest.Want{Action: "width.set", Target: "width", Before: app.DefaultWidth, After: 4})
 }
 
 func acquire(t *testing.T, s app.Store, group, rng int, hold time.Duration) (app.Lease, bool) {

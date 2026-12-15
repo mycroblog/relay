@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mycroblog/relay/internal/domain/intake"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 )
 
@@ -20,6 +21,23 @@ type Settings struct {
 	// AttributeRetention is how long the history of a post's hashtags and languages is kept (ADR-0008 §3).
 	AttributeRetention time.Duration
 }
+
+// State is what a change of the settings records of them (ADR-0009 §6).
+type State struct {
+	Condition                 filter.Condition `json:"condition"`
+	RetentionSeconds          int64            `json:"retention_seconds"`
+	LogLimit                  int64            `json:"log_limit"`
+	AttributeRetentionSeconds int64            `json:"attribute_retention_seconds"`
+}
+
+// StateOf is the State of the settings.
+func StateOf(s Settings) State {
+	return State{Condition: s.Condition, RetentionSeconds: int64(s.Retention / time.Second), LogLimit: s.LogLimit,
+		AttributeRetentionSeconds: int64(s.AttributeRetention / time.Second)}
+}
+
+// Module is the module's name in the record of changes.
+const Module = "intake"
 
 // DefaultSettings hold until the operator changes them: no condition, three days of the log, no limit, thirty days
 // of the history of posts.
@@ -40,6 +58,9 @@ type Store interface {
 	// Settings returns the settings; DefaultSettings when none were put.
 	Settings(ctx context.Context) (Settings, error)
 	PutSettings(ctx context.Context, s Settings) error
+	// Changes returns a page of the changes recorded, newest first: PutSettings records one, in its transaction,
+	// when someone asked for it under the context (ADR-0009 §6).
+	Changes(ctx context.Context, q kernel.Changes) ([]kernel.Change, error)
 
 	// Claim holds the activity for the token for the hold, unless it was taken or another holds it. An expired
 	// hold or record of a taken activity counts as none.

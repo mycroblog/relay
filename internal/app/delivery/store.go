@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mycroblog/relay/internal/domain/delivery"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
 // ErrLost tells that a lease is no longer the caller's: it ran out, and another may have taken it. Nothing of the
@@ -184,6 +185,9 @@ type Recent struct {
 	At                         time.Time
 }
 
+// Module is the module's name in the record of changes.
+const Module = "delivery"
+
 // RecentKept is how many of the deliveries given up of late are kept per participant.
 const RecentKept = 20
 
@@ -193,6 +197,9 @@ type Store interface {
 	// until those of the old one have ended (ADR-0004 §2).
 	Width(ctx context.Context) (int, error)
 	SetWidth(ctx context.Context, width int) error
+	// Changes returns a page of the changes recorded, newest first: SetWidth records one, in its transaction, when
+	// someone asked for it under the context (ADR-0009 §6).
+	Changes(ctx context.Context, q kernel.Changes) ([]kernel.Change, error)
 
 	// Acquire takes the lease of a group and range of the width in force for hold, unless another holds it or a
 	// lease of another width has not ended.

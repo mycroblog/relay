@@ -39,3 +39,19 @@ CREATE TABLE relay_key_switches (
   attempts integer NOT NULL DEFAULT 0,
   reason text NOT NULL DEFAULT ''
 );
+
+-- The changes that someone asked for through the admin API, with who and the values before and after, written in
+-- the transaction of the change (ADR-0009 §6). Only appended.
+CREATE TABLE signature_changes (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  changed_at timestamptz NOT NULL DEFAULT now(),
+  who_kind text NOT NULL,
+  who_id text NOT NULL,
+  who_name text NOT NULL,
+  action text NOT NULL,
+  target text NOT NULL,
+  old_value text NOT NULL DEFAULT '',
+  new_value text NOT NULL DEFAULT ''
+);
+CREATE INDEX signature_changes_at ON signature_changes (changed_at, id);
+CREATE INDEX signature_changes_target ON signature_changes (target, changed_at, id);

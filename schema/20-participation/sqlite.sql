@@ -73,3 +73,19 @@ CREATE TABLE participant_moves (
   PRIMARY KEY (host, moved_at)
 ) STRICT;
 CREATE INDEX participant_moves_moved_at ON participant_moves (moved_at);
+
+-- The changes that someone asked for through the admin API, with who and the values before and after, written in
+-- the transaction of the change (ADR-0009 §6). Only appended.
+CREATE TABLE participation_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  changed_at TEXT NOT NULL,
+  who_kind TEXT NOT NULL,
+  who_id TEXT NOT NULL,
+  who_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  old_value TEXT NOT NULL DEFAULT '',
+  new_value TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX participation_changes_at ON participation_changes (changed_at, id);
+CREATE INDEX participation_changes_target ON participation_changes (target, changed_at, id);

@@ -8,6 +8,12 @@ import (
 	"database/sql"
 )
 
+type DomainBlock struct {
+	Domain    string
+	Reason    string
+	CreatedAt string
+}
+
 type Participant struct {
 	Host              string
 	Actor             string
@@ -35,4 +41,16 @@ type ParticipantMove struct {
 	Host        string
 	MovedAt     string
 	Conditioned int64
+}
+
+type ParticipationChange struct {
+	ID        int64
+	ChangedAt string
+	WhoKind   string
+	WhoID     string
+	WhoName   string
+	Action    string
+	Target    string
+	OldValue  string
+	NewValue  string
 }

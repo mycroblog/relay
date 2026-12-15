@@ -8,6 +8,18 @@ import (
 	"time"
 )
 
+type DeliveryChange struct {
+	ID        int64
+	ChangedAt time.Time
+	WhoKind   string
+	WhoID     string
+	WhoName   string
+	Action    string
+	Target    string
+	OldValue  string
+	NewValue  string
+}
+
 type DeliveryDetached struct {
 	Host      string
 	Partition int32

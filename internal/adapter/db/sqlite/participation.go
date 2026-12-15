@@ -14,6 +14,7 @@ import (
 
 	"github.com/mycroblog/relay/internal/adapter/db/sqlite/participationgen"
 	app "github.com/mycroblog/relay/internal/app/participation"
+	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
@@ -65,7 +66,40 @@ func (s ParticipationStore) Settings(ctx context.Context) (app.Settings, error) 
 
 // PutSettings implements app.Store.
 func (s ParticipationStore) PutSettings(ctx context.Context, v app.Settings) error {
-	return s.qw().PutSettings(ctx, participationgen.PutSettingsParams{JoinMode: string(v.JoinMode), DisplayName: v.DisplayName, Summary: v.Summary})
+	return s.inTx(ctx, func(q *participationgen.Queries) error {
+		before := app.DefaultSettings
+		r, err := q.Settings(ctx)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return err
+		default:
+			before = app.Settings{JoinMode: participation.JoinMode(r.JoinMode), DisplayName: r.DisplayName, Summary: r.Summary}
+		}
+		if err := q.PutSettings(ctx, participationgen.PutSettingsParams{JoinMode: string(v.JoinMode), DisplayName: v.DisplayName, Summary: v.Summary}); err != nil {
+			return err
+		}
+		return note(ctx, q, "settings", before, v)
+	})
+}
+
+// note records a change asked for under ctx (ADR-0009 §6).
+func note(ctx context.Context, q *participationgen.Queries, target string, before, after any) error {
+	c, ok := asked(ctx, target, before, after)
+	if !ok {
+		return nil
+	}
+	return q.AddChange(ctx, participationgen.AddChangeParams(c))
+}
+
+// Changes implements app.Store.
+func (s ParticipationStore) Changes(ctx context.Context, c kernel.Changes) ([]kernel.Change, error) {
+	at, id := untilParams(c.Until)
+	rows, err := s.q().Changes(ctx, participationgen.ChangesParams{Target: c.Target, UntilAt: at, UntilID: id, Lim: limitOf(c.Limit)})
+	if err != nil {
+		return nil, err
+	}
+	return changesOf(app.Module, rows, func(r participationgen.ParticipationChange) changeRow { return changeRow(r) })
 }
 
 func record(r participationgen.Participant) (app.Record, error) {
@@ -150,6 +184,9 @@ func (s ParticipationStore) SetCondition(ctx context.Context, host string, c fil
 			return err
 		}
 		if err := q.SetCondition(ctx, participationgen.SetConditionParams{Condition: text, Host: host}); err != nil {
+			return err
+		}
+		if err := note(ctx, q, host, was, c); err != nil {
 			return err
 		}
 		if was.Empty() == c.Empty() || !r.DeliveringSince.Valid {
@@ -241,6 +278,9 @@ func (s ParticipationStore) Update(ctx context.Context, host string, delay time.
 			return fmt.Errorf("postgres: a change of %s returned %s", host, next.Host)
 		}
 		if err := q.PutParticipant(ctx, putParams(next)); err != nil {
+			return err
+		}
+		if err := note(ctx, q, host, app.StateOf(cur), app.StateOf(&next)); err != nil {
 			return err
 		}
 		for _, resp := range rs {
@@ -337,13 +377,62 @@ func (s ParticipationStore) SetSoftware(ctx context.Context, host string, sw app
 // Blocks implements app.Store.
 func (s ParticipationStore) Blocks(ctx context.Context) ([]string, error) { return s.q().Blocks(ctx) }
 
+// BlockList implements app.Store.
+func (s ParticipationStore) BlockList(ctx context.Context) ([]app.Block, error) {
+	rows, err := s.q().BlockList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]app.Block, 0, len(rows))
+	for _, r := range rows {
+		created, err := parseTime(r.CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, app.Block{Domain: r.Domain, Reason: r.Reason, Created: created})
+	}
+	return out, nil
+}
+
+// block returns the block of the domain, or nil.
+func block(ctx context.Context, q *participationgen.Queries, domain string) (*app.Block, error) {
+	r, err := q.Block(ctx, domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &app.Block{Domain: r.Domain, Reason: r.Reason}, nil
+}
+
 // AddBlock implements app.Store.
 func (s ParticipationStore) AddBlock(ctx context.Context, domain, reason string) error {
-	return s.qw().AddBlock(ctx, participationgen.AddBlockParams{Domain: domain, Reason: reason})
+	return s.inTx(ctx, func(q *participationgen.Queries) error {
+		before, err := block(ctx, q, domain)
+		if err != nil {
+			return err
+		}
+		if err := q.AddBlock(ctx, participationgen.AddBlockParams{Domain: domain, Reason: reason}); err != nil {
+			return err
+		}
+		return note(ctx, q, domain, before, app.Block{Domain: domain, Reason: reason})
+	})
 }
 
 // RemoveBlock implements app.Store.
 func (s ParticipationStore) RemoveBlock(ctx context.Context, domain string) (bool, error) {
-	n, err := s.qw().RemoveBlock(ctx, domain)
-	return n > 0, err
+	removed := false
+	err := s.inTx(ctx, func(q *participationgen.Queries) error {
+		before, err := block(ctx, q, domain)
+		if err != nil || before == nil {
+			return err
+		}
+		if _, err := q.RemoveBlock(ctx, domain); err != nil {
+			return err
+		}
+		removed = true
+		return note(ctx, q, domain, before, nil)
+	})
+	return removed, err
 }

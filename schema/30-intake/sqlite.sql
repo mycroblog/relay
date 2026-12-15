@@ -32,3 +32,19 @@ CREATE TABLE intake_marks (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX intake_marks_expires ON intake_marks (expires_at);
+
+-- The changes that someone asked for through the admin API, with who and the values before and after, written in
+-- the transaction of the change (ADR-0009 §6). Only appended.
+CREATE TABLE intake_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  changed_at TEXT NOT NULL,
+  who_kind TEXT NOT NULL,
+  who_id TEXT NOT NULL,
+  who_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  old_value TEXT NOT NULL DEFAULT '',
+  new_value TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX intake_changes_at ON intake_changes (changed_at, id);
+CREATE INDEX intake_changes_target ON intake_changes (target, changed_at, id);

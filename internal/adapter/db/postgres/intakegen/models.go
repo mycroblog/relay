@@ -3,3 +3,19 @@
 //   sqlc v1.31.1
 
 package intakegen
+
+import (
+	"time"
+)
+
+type IntakeChange struct {
+	ID        int64
+	ChangedAt time.Time
+	WhoKind   string
+	WhoID     string
+	WhoName   string
+	Action    string
+	Target    string
+	OldValue  string
+	NewValue  string
+}

@@ -99,3 +99,19 @@ CREATE TABLE delivery_given_up_recent (
   given_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ) STRICT;
 CREATE INDEX delivery_given_up_recent_host ON delivery_given_up_recent (host, id);
+
+-- The changes that someone asked for through the admin API, with who and the values before and after, written in
+-- the transaction of the change (ADR-0009 §6). Only appended.
+CREATE TABLE delivery_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  changed_at TEXT NOT NULL,
+  who_kind TEXT NOT NULL,
+  who_id TEXT NOT NULL,
+  who_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  old_value TEXT NOT NULL DEFAULT '',
+  new_value TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX delivery_changes_at ON delivery_changes (changed_at, id);
+CREATE INDEX delivery_changes_target ON delivery_changes (target, changed_at, id);

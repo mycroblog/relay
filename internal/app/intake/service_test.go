@@ -41,6 +41,8 @@ func (s *memStore) PutSettings(_ context.Context, v app.Settings) error {
 	return nil
 }
 
+func (s *memStore) Changes(context.Context, kernel.Changes) ([]kernel.Change, error) { return nil, nil }
+
 func (s *memStore) Claim(_ context.Context, a, token string, _ time.Duration) (app.Claimed, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

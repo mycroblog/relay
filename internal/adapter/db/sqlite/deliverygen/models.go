@@ -4,6 +4,18 @@
 
 package deliverygen
 
+type DeliveryChange struct {
+	ID        int64
+	ChangedAt string
+	WhoKind   string
+	WhoID     string
+	WhoName   string
+	Action    string
+	Target    string
+	OldValue  string
+	NewValue  string
+}
+
 type DeliveryDetached struct {
 	Host      string
 	Partition int64

@@ -11,6 +11,7 @@ import (
 	app "github.com/mycroblog/relay/internal/app/intake"
 	"github.com/mycroblog/relay/internal/domain/intake"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
 // Store checks a store of an empty database.
@@ -19,6 +20,20 @@ func Store(t *testing.T, s app.Store) {
 	t.Run("claims", func(t *testing.T) { claims(t, s) })
 	t.Run("marks", func(t *testing.T) { marks(t, s) })
 	t.Run("sweep", func(t *testing.T) { sweep(t, s) })
+	t.Run("changes", func(t *testing.T) { changes(t, s) })
+}
+
+func changes(t *testing.T, s app.Store) {
+	ctx := t.Context()
+	want := app.Settings{Condition: filter.Condition{IncludeTags: []string{"go"}}, Retention: time.Hour, LogLimit: 5, AttributeRetention: 2 * time.Hour}
+	if err := s.PutSettings(kerneltest.Asked(ctx, "settings.put"), want); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSettings(ctx, app.DefaultSettings); err != nil { // not asked: not recorded
+		t.Fatal(err)
+	}
+	kerneltest.Changes(t, app.Module, s.Changes,
+		kerneltest.Want{Action: "settings.put", Target: "settings", Before: app.StateOf(app.DefaultSettings), After: app.StateOf(want)})
 }
 
 func settings(t *testing.T, s app.Store) {
