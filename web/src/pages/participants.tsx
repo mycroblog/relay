@@ -193,12 +193,9 @@ function Delivery({ p }: { p: ParticipantDetail }) {
             </span>,
           ],
           [t.participant.response, s.health ? <span key="h" className="bad">{t.participant.failing(number(s.health.failures))}</span> : t.participant.healthy],
-          ...(s.health
-            ? ([
-                [t.participant.lastFailure, s.health.reason || "—"],
-                [t.participant.nextTry, time(s.health.next_try)],
-              ] as [string, string][])
-            : []),
+          ...(s.health ? ([[t.participant.nextTry, time(s.health.next_try)]] as [string, string][]) : []),
+          [t.participant.lastSuccess, time(s.last_taken)],
+          [t.participant.lastFailure, s.last_failed ? `${time(s.last_failed)} (${s.last_failure ?? ""})` : "—"],
           [t.participant.group, number(s.group)],
         ]}
       />

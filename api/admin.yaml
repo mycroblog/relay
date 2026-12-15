@@ -591,6 +591,9 @@ components:
             next_try: { type: string, format: date-time }
             reason: { type: string }
             stuck_tries: { type: integer }
+        last_taken: { type: string, format: date-time, description: "When it last took a record, to the minute" }
+        last_failed: { type: string, format: date-time, description: When it was last not well }
+        last_failure: { type: string, description: Why it was }
         given_up:
           type: object
           required: [counts, recent]

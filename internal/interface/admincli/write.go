@@ -117,9 +117,10 @@ func writeDetail(w io.Writer, p adminapi.ParticipantDetail) {
 	row(w, "group", s.Group)
 	row(w, "behind", s.Behind)
 	row(w, "catching up alone", s.Detached)
+	row(w, "last success", stamp(s.LastTaken))
+	row(w, "last failure", stamp(s.LastFailed), or(s.LastFailure))
 	if h := s.Health; h != nil {
 		row(w, "failures in a row", h.Failures)
-		row(w, "last failure", h.Reason)
 		row(w, "next try", stamp(h.NextTry))
 	}
 	for _, reason := range slices.Sorted(maps.Keys(s.GivenUp.Counts)) {

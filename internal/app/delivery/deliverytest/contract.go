@@ -219,6 +219,9 @@ func health(t *testing.T, e Env) {
 	s := e.Store
 	before := time.Now()
 	stuck := app.Ref{Partition: 3, Position: 9}
+	if rep, err := s.Report(ctx, "a.example"); err != nil || !rep.Taken.IsZero() || !rep.Failed.IsZero() || rep.Failure != "" {
+		t.Fatalf("before any try: %+v %v", rep, err)
+	}
 	h, err := s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 503", Stuck: stuck})
 	if err != nil || h.Failures != 1 || h.StuckTries != 1 || h.NextTry.Before(before.Add(delivery.MinBackoff-time.Second)) {
 		t.Fatalf("%+v %v", h, err)
@@ -254,6 +257,14 @@ func health(t *testing.T, e Env) {
 	}
 	if err := s.Recovered(ctx, "a.example"); err != nil {
 		t.Fatal(err)
+	}
+	// The operator sees the last success and failure, the failure after it recovered too.
+	if err := s.Took(ctx, "a.example"); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.Report(ctx, "a.example"); err != nil || time.Since(rep.Taken).Abs() > time.Minute || time.Since(rep.Failed) > 3*time.Hour ||
+		rep.Failed.IsZero() || rep.Failure != "timeout" {
+		t.Fatalf("%+v %v", rep, err)
 	}
 	// Well again; the record that failed is kept, to tell whether it fails while others go through.
 	if ov, err := s.Overview(ctx); err != nil || ov.Health["a.example"].Failures != 0 || ov.Health["a.example"].Stuck != stuck ||

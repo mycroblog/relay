@@ -410,7 +410,7 @@ func refused(t *testing.T, b *bench) {
 	b.run(t)
 	inOrder(t, b.received("x.example"), append(slices.Clone(ids[:2]), ids[3:]...))
 	rep, err := b.env.Store.Report(t.Context(), "x.example")
-	if err != nil || rep.Counts[app.Refused] != 1 || len(rep.Recent) != 1 || rep.Recent[0].Activity != ids[2] ||
+	if err != nil || rep.Taken.IsZero() || rep.Counts[app.Refused] != 1 || len(rep.Recent) != 1 || rep.Recent[0].Activity != ids[2] ||
 		rep.Recent[0].Response != "status 410: answer" {
 		t.Fatalf("%+v %v", rep, err)
 	}

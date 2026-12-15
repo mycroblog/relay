@@ -51,7 +51,14 @@ func (w *Worker) now() time.Time {
 }
 
 func (w *Worker) init() {
-	w.once.Do(func() { w.sender = newSender(w.Post, w.Slots, w.now) })
+	w.once.Do(func() { w.sender = newSender(w.Post, w.Slots, w.now, w.took) })
+}
+
+// took keeps when a participant last took a record. A failure only leaves the operator with an older time.
+func (w *Worker) took(ctx context.Context, host string) {
+	if err := w.Store.Took(ctx, host); err != nil && ctx.Err() == nil {
+		w.Logger.WarnContext(ctx, "keeping when a participant last took a record", "host", host, "error", err)
+	}
 }
 
 // Attributes read the history of the posts' attributes.

@@ -109,6 +109,7 @@ export const en = {
     group: "Group",
     healthy: "Answers normally",
     failing: (n: string) => `${n} failures in a row`,
+    lastSuccess: "Last success",
     lastFailure: "Last failure",
     nextTry: "Next try",
     givenUp: "Deliveries given up",

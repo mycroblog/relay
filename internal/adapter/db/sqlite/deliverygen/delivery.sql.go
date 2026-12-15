@@ -7,6 +7,7 @@ package deliverygen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const acquireLease = `-- name: AcquireLease :many
@@ -693,6 +694,39 @@ func (q *Queries) KnownHosts(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const lastTries = `-- name: LastTries :many
+SELECT last_taken_at, last_failed_at, last_failure FROM delivery_receivers WHERE host = ?1
+`
+
+type LastTriesRow struct {
+	LastTakenAt  sql.NullString
+	LastFailedAt sql.NullString
+	LastFailure  string
+}
+
+func (q *Queries) LastTries(ctx context.Context, host string) ([]LastTriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, lastTries, host)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LastTriesRow{}
+	for rows.Next() {
+		var i LastTriesRow
+		if err := rows.Scan(&i.LastTakenAt, &i.LastFailedAt, &i.LastFailure); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const liveLeases = `-- name: LiveLeases :many
 SELECT grp, rng FROM delivery_leases WHERE width = ?1 AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 `
@@ -726,8 +760,8 @@ func (q *Queries) LiveLeases(ctx context.Context, width int64) ([]LiveLeasesRow,
 }
 
 const markUnwell = `-- name: MarkUnwell :one
-INSERT INTO delivery_receivers (host, failures, reason, stuck_partition, stuck_position, stuck_tries)
-VALUES (?1, 1, ?2, ?3, ?4, 1)
+INSERT INTO delivery_receivers (host, failures, reason, stuck_partition, stuck_position, stuck_tries, last_failed_at, last_failure)
+VALUES (?1, 1, ?2, ?3, ?4, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2)
 ON CONFLICT (host) DO UPDATE SET
   failures = CASE WHEN delivery_receivers.failures > 0 AND delivery_receivers.next_try_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     THEN delivery_receivers.failures ELSE delivery_receivers.failures + 1 END,
@@ -737,7 +771,8 @@ ON CONFLICT (host) DO UPDATE SET
   others_through = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
     AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.others_through ELSE 0 END,
   stuck_partition = excluded.stuck_partition, stuck_position = excluded.stuck_position,
-  probing_until = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  probing_until = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+  last_failed_at = excluded.last_failed_at, last_failure = excluded.last_failure
 RETURNING failures, stuck_tries
 `
 
@@ -1153,6 +1188,17 @@ func (q *Queries) TallyTaken(ctx context.Context, arg TallyTakenParams) (int64, 
 	var refusals int64
 	err := row.Scan(&refusals)
 	return refusals, err
+}
+
+const took = `-- name: Took :exec
+INSERT INTO delivery_receivers (host, last_taken_at) VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+ON CONFLICT (host) DO UPDATE SET last_taken_at = excluded.last_taken_at
+`
+
+// The participant took a record: for the operator, not for the delivery.
+func (q *Queries) Took(ctx context.Context, host string) error {
+	_, err := q.db.ExecContext(ctx, took, host)
+	return err
 }
 
 const trimRecentGivenUp = `-- name: TrimRecentGivenUp :exec

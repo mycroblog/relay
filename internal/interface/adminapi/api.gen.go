@@ -289,6 +289,15 @@ type DeliveryStatus struct {
 		Reason     string     `json:"reason"`
 		StuckTries *int       `json:"stuck_tries,omitempty"`
 	} `json:"health,omitempty"`
+
+	// LastFailed When it was last not well
+	LastFailed *time.Time `json:"last_failed,omitempty"`
+
+	// LastFailure Why it was
+	LastFailure *string `json:"last_failure,omitempty"`
+
+	// LastTaken When it last took a record, to the minute
+	LastTaken *time.Time `json:"last_taken,omitempty"`
 }
 
 // DeliveryStatusGivenUpRecentReason defines model for DeliveryStatus.GivenUp.Recent.Reason.

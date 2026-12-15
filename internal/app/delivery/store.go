@@ -172,10 +172,15 @@ type Overview struct {
 	Known []string
 }
 
-// Report is what was given up of the delivery to a participant, for the operator (ADR-0004 §5).
+// Report is how the delivery to a participant went of late and what was given up of it, for the operator (ADR-0004
+// §5, behavior.md §8).
 type Report struct {
 	Counts map[Reason]int64
 	Recent []Recent
+	// Taken is when it last took a record, to the minute, and Failed when it was last not well, with why; zero
+	// for never. Both are by the database's clock.
+	Taken, Failed time.Time
+	Failure       string
 }
 
 // Recent is a delivery given up of late.
@@ -221,6 +226,10 @@ type Store interface {
 	// Recovered records that a participant took a record again.
 	Recovered(ctx context.Context, host string) error
 
+	// Took records that a participant took a record, for the operator. It is not part of the delivery: Recovered
+	// and the tallies are.
+	Took(ctx context.Context, host string) error
+
 	// Due claims the reservations whose time has come, for hold, but those of participants that are not well
 	// before their next try.
 	Due(ctx context.Context, limit int, hold time.Duration) ([]Reservation, error)
@@ -235,6 +244,6 @@ type Store interface {
 	Floors(ctx context.Context, groups int) (map[int]int64, error)
 	// Forget removes everything kept of a participant that left.
 	Forget(ctx context.Context, host string) error
-	// Report tells what was given up of the delivery to a participant.
+	// Report tells how the delivery to a participant went of late, and what was given up of it.
 	Report(ctx context.Context, host string) (Report, error)
 }

@@ -65,6 +65,9 @@ CREATE TABLE delivery_receivers (
   stuck_tries INTEGER NOT NULL DEFAULT 0,
   others_through INTEGER NOT NULL DEFAULT 0, -- others went through since that record first failed
   refusals INTEGER NOT NULL DEFAULT 0,    -- new posts refused in a row
+  last_taken_at TEXT,                     -- when it last took a record, to the minute; for the operator
+  last_failed_at TEXT,                    -- when it was last not well, and why; kept after it recovers
+  last_failure TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ) STRICT;
 

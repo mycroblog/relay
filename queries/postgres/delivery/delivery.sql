@@ -89,8 +89,8 @@ FROM delivery_receivers WHERE failures > 0 OR stuck_tries > 0;
 
 -- name: MarkUnwell :one
 -- Counts a failure, unless one was counted already and its next try has not come.
-INSERT INTO delivery_receivers (host, failures, reason, stuck_partition, stuck_position, stuck_tries)
-VALUES (@host, 1, @reason, @stuck_partition, @stuck_position, 1)
+INSERT INTO delivery_receivers (host, failures, reason, stuck_partition, stuck_position, stuck_tries, last_failed_at, last_failure)
+VALUES (@host, 1, @reason, @stuck_partition, @stuck_position, 1, now(), @reason)
 ON CONFLICT (host) DO UPDATE SET
   failures = CASE WHEN delivery_receivers.failures > 0 AND delivery_receivers.next_try_at > now()
     THEN delivery_receivers.failures ELSE delivery_receivers.failures + 1 END,
@@ -100,7 +100,8 @@ ON CONFLICT (host) DO UPDATE SET
   others_through = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
     AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.others_through ELSE false END,
   stuck_partition = excluded.stuck_partition, stuck_position = excluded.stuck_position,
-  probing_until = NULL, updated_at = now()
+  probing_until = NULL, updated_at = now(),
+  last_failed_at = excluded.last_failed_at, last_failure = excluded.last_failure
 RETURNING failures, stuck_tries;
 
 -- name: SetNextTry :one
@@ -119,6 +120,14 @@ RETURNING host;
 UPDATE delivery_receivers SET failures = 0, next_try_at = NULL, probing_until = NULL, reason = '',
   others_through = stuck_tries > 0, updated_at = now()
 WHERE host = @host;
+
+-- name: Took :exec
+-- The participant took a record: for the operator, not for the delivery.
+INSERT INTO delivery_receivers (host, last_taken_at) VALUES (@host, now())
+ON CONFLICT (host) DO UPDATE SET last_taken_at = excluded.last_taken_at;
+
+-- name: LastTries :many
+SELECT last_taken_at, last_failed_at, last_failure FROM delivery_receivers WHERE host = @host;
 
 -- name: TallyTaken :one
 -- A new post went through: the refusals in a row are those after it.

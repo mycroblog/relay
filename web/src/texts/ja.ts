@@ -111,6 +111,7 @@ export const ja: typeof en = {
     group: "組",
     healthy: "正常に応答しています",
     failing: (n) => `${n} 回続けて失敗`,
+    lastSuccess: "最後の成功",
     lastFailure: "最後の失敗",
     nextTry: "次に試す日時",
     givenUp: "諦めた配送",

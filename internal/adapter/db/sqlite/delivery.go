@@ -5,6 +5,7 @@ package sqlite
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"math"
 	"time"
@@ -405,6 +406,9 @@ func (s DeliveryStore) Recovered(ctx context.Context, host string) error {
 	return s.qw().Recover(ctx, host)
 }
 
+// Took implements app.Store.
+func (s DeliveryStore) Took(ctx context.Context, host string) error { return s.qw().Took(ctx, host) }
+
 // Due implements app.Store.
 func (s DeliveryStore) Due(ctx context.Context, limit int, hold time.Duration) ([]app.Reservation, error) {
 	token := rand.Text()
@@ -501,6 +505,24 @@ func (s DeliveryStore) Report(ctx context.Context, host string) (app.Report, err
 			return rep, err
 		}
 		rep.Recent = append(rep.Recent, app.Recent{Reason: app.Reason(r.Reason), Record: r.RecordID, Activity: r.Activity, Response: r.Response, At: at})
+	}
+	tries, err := q.LastTries(ctx, host)
+	if err != nil {
+		return rep, err
+	}
+	for _, r := range tries {
+		for _, v := range []struct {
+			text sql.NullString
+			to   *time.Time
+		}{{r.LastTakenAt, &rep.Taken}, {r.LastFailedAt, &rep.Failed}} {
+			if !v.text.Valid {
+				continue
+			}
+			if *v.to, err = parseTime(v.text.String); err != nil {
+				return rep, err
+			}
+		}
+		rep.Failure = r.LastFailure
 	}
 	return rep, nil
 }

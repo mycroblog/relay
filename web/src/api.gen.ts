@@ -765,6 +765,18 @@ export interface components {
                 reason: string;
                 stuck_tries?: number;
             };
+            /**
+             * Format: date-time
+             * @description When it last took a record, to the minute
+             */
+            last_taken?: string;
+            /**
+             * Format: date-time
+             * @description When it was last not well
+             */
+            last_failed?: string;
+            /** @description Why it was */
+            last_failure?: string;
             given_up: {
                 counts: {
                     [key: string]: number;

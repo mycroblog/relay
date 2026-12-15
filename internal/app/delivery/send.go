@@ -32,6 +32,8 @@ const (
 	PerReceiver = 8
 	// InFlight is how many sends a process has going at once.
 	InFlight = 256
+	// TookInterval is how often the last success of a participant is kept, for the operator.
+	TookInterval = time.Minute
 )
 
 // Poster posts signed activities.
@@ -100,12 +102,29 @@ type sender struct {
 	now    func() time.Time
 	flight chan struct{}
 
+	took func(ctx context.Context, host string) // told at most once in TookInterval per participant
+
 	mu       sync.Mutex
+	last     map[string]time.Time     // when took was told of each participant
 	fallback map[string]chan struct{} // the lower limit when the shared slots are not at hand (ADR-0004 §3)
 }
 
-func newSender(post Poster, slots limits.Slots, now func() time.Time) *sender {
-	return &sender{post: post, slots: slots, now: now, flight: make(chan struct{}, InFlight)}
+func newSender(post Poster, slots limits.Slots, now func() time.Time, took func(context.Context, string)) *sender {
+	return &sender{post: post, slots: slots, now: now, took: took, last: map[string]time.Time{}, flight: make(chan struct{}, InFlight)}
+}
+
+// taken tells that the participant took a record, unless it was told of late.
+func (s *sender) taken(ctx context.Context, host string) {
+	now := s.now()
+	s.mu.Lock()
+	due := now.Sub(s.last[host]) >= TookInterval
+	if due {
+		s.last[host] = now
+	}
+	s.mu.Unlock()
+	if due {
+		s.took(ctx, host)
+	}
 }
 
 // acquire takes a slot of the participant: a shared one, or one of its own when the shared are not at hand.
@@ -231,6 +250,7 @@ func (s *sender) one(ctx context.Context, until time.Time, t Target, j *job, b *
 	switch r.Outcome {
 	case delivery.Delivered:
 		j.status = delivered
+		s.taken(ctx, t.Host)
 	case delivery.Refused:
 		j.status, j.response = refused, r.Reason+": "+resp.Snippet()
 	default:

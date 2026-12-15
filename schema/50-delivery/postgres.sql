@@ -65,6 +65,9 @@ CREATE TABLE delivery_receivers (
   stuck_tries integer NOT NULL DEFAULT 0,
   others_through boolean NOT NULL DEFAULT false, -- others went through since that record first failed
   refusals integer NOT NULL DEFAULT 0,    -- new posts refused in a row
+  last_taken_at timestamptz,              -- when it last took a record, to the minute; for the operator
+  last_failed_at timestamptz,             -- when it was last not well, and why; kept after it recovers
+  last_failure text NOT NULL DEFAULT '',
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 

@@ -616,6 +616,7 @@ func (a *API) GetParticipant(w http.ResponseWriter, r *http.Request, host Host) 
 			d.Status.Health.StuckTries = ptr(h.StuckTries)
 		}
 	}
+	d.Status.LastTaken, d.Status.LastFailed, d.Status.LastFailure = optTime(st.Report.Taken), optTime(st.Report.Failed), opt(st.Report.Failure)
 	d.Status.GivenUp.Counts = map[string]int64{}
 	for reason, n := range st.Report.Counts {
 		d.Status.GivenUp.Counts[string(reason)] = n

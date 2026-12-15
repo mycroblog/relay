@@ -401,6 +401,9 @@ func (s DeliveryStore) Recovered(ctx context.Context, host string) error {
 	return s.qw().Recover(ctx, host)
 }
 
+// Took implements app.Store.
+func (s DeliveryStore) Took(ctx context.Context, host string) error { return s.qw().Took(ctx, host) }
+
 // Due implements app.Store.
 func (s DeliveryStore) Due(ctx context.Context, limit int, hold time.Duration) ([]app.Reservation, error) {
 	token := rand.Text()
@@ -493,6 +496,19 @@ func (s DeliveryStore) Report(ctx context.Context, host string) (app.Report, err
 	}
 	for _, r := range recent {
 		rep.Recent = append(rep.Recent, app.Recent{Reason: app.Reason(r.Reason), Record: r.RecordID, Activity: r.Activity, Response: r.Response, At: r.GivenAt.UTC()})
+	}
+	tries, err := q.LastTries(ctx, host)
+	if err != nil {
+		return rep, err
+	}
+	for _, r := range tries {
+		if r.LastTakenAt.Valid {
+			rep.Taken = r.LastTakenAt.Time.UTC()
+		}
+		if r.LastFailedAt.Valid {
+			rep.Failed = r.LastFailedAt.Time.UTC()
+		}
+		rep.Failure = r.LastFailure
 	}
 	return rep, nil
 }
