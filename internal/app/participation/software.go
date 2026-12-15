@@ -43,7 +43,8 @@ func (s *SoftwareReader) Run(ctx context.Context) {
 }
 
 // ReadDue reads the nodeinfo of the participants that are due. A server whose nodeinfo cannot be read is tried
-// again after the interval: the attempt is recorded as a reading.
+// again after the interval: the attempt is recorded as a reading. What was read before stays, since what the
+// server takes is looked up by it (ADR-0007 §4) and a server that is down for a while still runs the same.
 func (s *SoftwareReader) ReadDue(ctx context.Context) {
 	hosts, err := s.Store.SoftwareDue(ctx, SoftwareInterval, softwareBatch)
 	if err != nil {
@@ -54,6 +55,12 @@ func (s *SoftwareReader) ReadDue(ctx context.Context) {
 		sw, err := ReadNodeinfo(ctx, s.Client, h)
 		if err != nil {
 			s.Log.InfoContext(ctx, "nodeinfo unreadable", "host", h, "error", err)
+			r, _, err := s.Store.Participant(ctx, h)
+			if err != nil {
+				s.Log.ErrorContext(ctx, "reading the software known", "host", h, "error", err)
+				continue
+			}
+			sw = r.Software
 		}
 		if err := s.Store.SetSoftware(ctx, h, sw); err != nil {
 			s.Log.ErrorContext(ctx, "keeping the software", "host", h, "error", err)
