@@ -112,21 +112,26 @@ func browse(ctx context.Context) (*steps, error) {
 	return &steps{ctx: ctx, b: b}, err
 }
 
-func loginMastodon(service, host string) func(context.Context, string) (string, error) {
-	return func(ctx context.Context, scope string) (string, error) {
+// approve walks through the server's screens as its administrator poster, from the address where the relay sends
+// the browser, and returns where the server sends it back.
+type approve func(ctx context.Context, authorize string) (*url.URL, error)
+
+// approvals are the screens of each server that offers OAuth.
+var approvals = map[string]approve{
+	"mastodon": approveMastodon("mastodon", "mastodon.test"), "open": approveMastodon("open", "open.test"),
+	"akkoma": approveAkkoma, "gotosocial": approveGoToSocial, "my": approveMy,
+}
+
+func approveMastodon(service, host string) approve {
+	return func(ctx context.Context, authorize string) (*url.URL, error) {
 		// tootctl made up a password and told nobody.
 		if err := run(ctx, service, "bin/rails", "runner", `User.find_by!(email: "poster@`+host+`").update!(password: "`+e.secrets["password"]+`")`); err != nil {
-			return "", err
-		}
-		app, err := register(ctx, host, scope)
-		if err != nil {
-			return "", err
+			return nil, err
 		}
 		s, err := browse(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		authorize := authorizeURL(host, scope, app, nil)
 		s.do(authorize, nil)
 		_, page := s.do("https://"+host+"/auth/sign_in", nil)
 		form := hidden(page)
@@ -135,58 +140,56 @@ func loginMastodon(service, host string) func(context.Context, string) (string, 
 		s.do("https://"+host+"/auth/sign_in", form)
 		_, page = s.do(authorize, nil)
 		l, _ := s.do("https://"+host+"/oauth/authorize", hidden(page))
-		if s.err != nil {
-			return "", s.err
-		}
-		return exchange(ctx, host, app, l, nil)
+		return l, s.err
 	}
 }
 
-func loginAkkoma(ctx context.Context, scope string) (string, error) {
-	const host = "akkoma.test"
-	app, err := register(ctx, host, scope)
+func approveAkkoma(ctx context.Context, authorize string) (*url.URL, error) {
+	u, err := url.Parse(authorize)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	s, err := browse(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	_, page := s.do(authorizeURL(host, scope, app, nil), nil)
-	form := hidden(page)
-	for k, v := range map[string]string{"name": "poster", "password": e.secrets["password"], "client_id": app.ID, "redirect_uri": callback,
-		"response_type": "code", "state": "s"} {
-		form.Set("authorization["+k+"]", v)
+	_, page := s.do(authorize, nil)
+	form, q := hidden(page), u.Query()
+	for _, k := range []string{"client_id", "redirect_uri", "response_type", "state"} {
+		form.Set("authorization["+k+"]", q.Get(k))
 	}
-	form.Set("authorization[scope][]", scope)
-	l, _ := s.do("https://"+host+"/oauth/authorize", form)
-	if s.err != nil {
-		return "", s.err
-	}
-	return exchange(ctx, host, app, l, nil)
+	form.Set("authorization[name]", "poster")
+	form.Set("authorization[password]", e.secrets["password"])
+	form.Set("authorization[scope][]", q.Get("scope"))
+	l, _ := s.do("https://"+u.Host+"/oauth/authorize", form)
+	return l, s.err
 }
 
-func loginGoToSocial(ctx context.Context, scope string) (string, error) {
-	return signInGoToSocial(ctx, e.client, e.secrets["password"], scope)
+func approveGoToSocial(ctx context.Context, authorize string) (*url.URL, error) {
+	s, err := browse(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.do(authorize, nil)
+	s.do("https://gts.test/auth/sign_in", url.Values{"username": {"poster@gts.test"}, "password": {e.secrets["password"]}})
+	s.do(authorize, nil)
+	l, _ := s.do("https://gts.test/oauth/authorize", url.Values{})
+	return l, s.err
 }
 
-func loginMy(ctx context.Context, scope string) (string, error) {
+func approveMy(ctx context.Context, authorize string) (*url.URL, error) {
 	const host = "my.test"
-	var app oauthApp
-	if err := api(ctx, e.client, "", http.MethodPost, "https://"+host+"/oauth/register", map[string]any{"client_name": "relay",
-		"redirect_uris": []string{callback}, "token_endpoint_auth_method": "none", "scope": scope}, &app); err != nil {
-		return "", err
+	u, err := url.Parse(authorize)
+	if err != nil {
+		return nil, err
 	}
-	verifier := rand.Text() + rand.Text()
-	sum := sha256.Sum256([]byte(verifier))
-	authorize := authorizeURL(host, scope, app, url.Values{"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}})
 	s, err := browse(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	signIn, _ := s.do(authorize, nil)
-	if s.err != nil {
-		return "", s.err
+	if s.err != nil || signIn == nil {
+		return nil, errors.Join(s.err, errors.New("my.test did not ask to sign in"))
 	}
 	_, page := s.do(signIn.String(), nil)
 	csrf := func() string {
@@ -202,35 +205,47 @@ func loginMy(ctx context.Context, scope string) (string, error) {
 	if l, page = s.do(authorize, nil); l != nil && s.err == nil { // the consent screen has its own address
 		_, page = s.do(l.String(), nil)
 	}
-	consent := url.Values{"csrf_token": {csrf()}, "decision": {"approve"}}
-	u, err := url.Parse(authorize)
+	consent := u.Query()
+	consent.Set("csrf_token", csrf())
+	consent.Set("decision", "approve")
+	l, _ = s.do("https://"+host+"/oauth/authorize", consent)
+	return l, s.err
+}
+
+// login gets a token of the server's administrator with the scope.
+func login(ctx context.Context, server, scope string) (string, error) {
+	host := e.servers[server].host
+	var app oauthApp
+	var err error
+	ask, give := url.Values{}, url.Values{}
+	if server == "my" { // a public client with PKCE (RFC 7591)
+		err = api(ctx, e.client, "", http.MethodPost, "https://"+host+"/oauth/register", map[string]any{"client_name": "relay",
+			"redirect_uris": []string{callback}, "token_endpoint_auth_method": "none", "scope": scope}, &app)
+		verifier := rand.Text() + rand.Text()
+		sum := sha256.Sum256([]byte(verifier))
+		ask.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
+		ask.Set("code_challenge_method", "S256")
+		give.Set("code_verifier", verifier)
+	} else {
+		app, err = register(ctx, host, scope)
+	}
 	if err != nil {
 		return "", err
 	}
-	for k, v := range u.Query() {
-		consent[k] = v
+	l, err := approvals[server](ctx, authorizeURL(host, scope, app, ask))
+	if err != nil {
+		return "", err
 	}
-	l, _ = s.do("https://"+host+"/oauth/authorize", consent)
-	if s.err != nil {
-		return "", s.err
-	}
-	return exchange(ctx, host, app, l, url.Values{"code_verifier": {verifier}})
+	return exchange(ctx, host, app, l, give)
 }
 
 // TestLogin: an administrator's account tells the relay that it is one, with the narrowest scope (ADR-0009 §4).
 func TestLogin(t *testing.T) {
-	for _, l := range []struct {
-		server, scope string
-		login         func(ctx context.Context, scope string) (string, error)
-	}{
-		{"mastodon", "profile", loginMastodon("mastodon", "mastodon.test")},
-		{"open", "read:accounts", loginMastodon("open", "open.test")},
-		{"akkoma", "read:accounts", loginAkkoma},
-		{"gotosocial", "read:accounts", loginGoToSocial},
-		{"my", "read:accounts", loginMy},
+	for _, l := range []struct{ server, scope string }{
+		{"mastodon", "profile"}, {"open", "read:accounts"}, {"akkoma", "read:accounts"}, {"gotosocial", "read:accounts"}, {"my", "read:accounts"},
 	} {
 		t.Run(l.server, func(t *testing.T) {
-			token, err := l.login(t.Context(), l.scope)
+			token, err := login(t.Context(), l.server, l.scope)
 			if err != nil {
 				t.Fatal(err)
 			}

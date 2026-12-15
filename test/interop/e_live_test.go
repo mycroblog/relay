@@ -25,6 +25,7 @@ func TestLive(t *testing.T) {
 	} else {
 		_ = res.Body.Close()
 	}
+	liveSettings(ctx, t, func(s map[string]any) { s["join_mode"] = "open" })
 	litePub := map[string]bool{"akkoma": true, "gotosocial": true}
 	for _, n := range names() {
 		s := e.servers[n]
@@ -125,18 +126,8 @@ func TestLiveCondition(t *testing.T) {
 	} else {
 		_ = res.Body.Close()
 	}
-	set := func(condition string) {
-		t.Helper()
-		if _, err := sql(context.WithoutCancel(ctx), "relay", `UPDATE intake_settings SET condition = '`+condition+`'`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := sql(ctx, "relay", `INSERT INTO intake_settings (id, condition, retention_seconds, log_limit) VALUES (1, '{}', 259200, 0)
-		ON CONFLICT (id) DO NOTHING`); err != nil {
-		t.Fatal(err)
-	}
-	set(`{"include_tags":["livefilter"]}`)
-	defer set(`{}`)
+	before := liveSettings(ctx, t, func(s map[string]any) { s["condition"] = map[string]any{"include_tags": []string{"livefilter"}} })
+	defer liveSettings(context.WithoutCancel(ctx), t, func(s map[string]any) { s["condition"] = before["condition"] })
 	stamp := time.Now().UTC().Format(time.TimeOnly)
 	tagged, plain := map[string]post{}, map[string]post{}
 	for _, n := range names() {

@@ -2,7 +2,7 @@
 # Start or remove the servers of the interoperability tests (README.md).
 #
 #   ./stack.sh up     start every server and create the accounts; writes .state/env.json for the tests
-#   ./stack.sh live       build the relay and run it as live.test, open to every server
+#   ./stack.sh live       build the relay and run it as live.test
 #   ./stack.sh live-stop  stop it; its database stays until down
 #   ./stack.sh logs       write every container's log to .state/logs
 #   ./stack.sh down       remove the containers, the volumes, and .state
@@ -144,11 +144,9 @@ live() {
 	local run=(docker run --user "$(id -u):$(id -g)" --network relay-interop_fed
 		-e RELAY_HOST=live.test -e RELAY_DATABASE=postgres -e RELAY_DATABASE_URL=postgres://relay:relay@db:5432/relay
 		-e RELAY_KEY_FILE=/live/key.pem -e RELAY_LISTEN=:8080 -e RELAY_ALLOW_PRIVATE_NETWORKS=true -e SSL_CERT_FILE=/certs/ca.pem
-		-e RELAY_LOG_LEVEL="${RELAY_LOG_LEVEL:-info}"
+		-e RELAY_ADMIN_ENROLL=true -e RELAY_CONTACT=operator@live.test -e RELAY_LOG_LEVEL="${RELAY_LOG_LEVEL:-info}"
 		-v "$state/live:/live:ro" -v "$state/certs/ca.pem:/certs/ca.pem:ro" --entrypoint /live/relay)
 	"${run[@]}" --rm "$image" schema apply
-	compose exec -T db psql -v ON_ERROR_STOP=1 -q -U relay -d relay \
-		-c "INSERT INTO participation_settings (id, join_mode) VALUES (1, 'open') ON CONFLICT (id) DO UPDATE SET join_mode = 'open'"
 	"${run[@]}" -d --name "$live_name" --network-alias live "$image" serve >/dev/null
 	say "live.test runs as the container $live_name: docker logs -f $live_name"
 }
