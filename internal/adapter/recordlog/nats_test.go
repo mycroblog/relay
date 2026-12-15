@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mycroblog/relay/internal/adapter/broker/brokertest"
+	"github.com/mycroblog/relay/internal/adapter/db/dbtest"
 	"github.com/mycroblog/relay/internal/adapter/recordlog"
 	port "github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/app/recordlog/recordlogtest"
@@ -40,4 +41,26 @@ func TestNATS(t *testing.T) {
 
 func TestNATSBatched(t *testing.T) {
 	recordlogtest.Log(t, port.NewBatcher(natsLog(t), 100))
+}
+
+func dbLog(t *testing.T, postgres bool) port.Movable {
+	if postgres {
+		d := dbtest.Postgres(t)
+		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
+			t.Fatal(err)
+		}
+		return d.Log()
+	}
+	d := dbtest.SQLite(t)
+	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
+		t.Fatal(err)
+	}
+	return d.Log()
+}
+
+func TestMove(t *testing.T) {
+	t.Run("sqlite to nats", func(t *testing.T) { t.Parallel(); recordlogtest.Move(t, dbLog(t, false), natsLog(t)) })
+	t.Run("nats to sqlite", func(t *testing.T) { t.Parallel(); recordlogtest.Move(t, natsLog(t), dbLog(t, false)) })
+	t.Run("postgres to nats", func(t *testing.T) { t.Parallel(); recordlogtest.Move(t, dbLog(t, true), natsLog(t)) })
+	t.Run("nats to postgres", func(t *testing.T) { t.Parallel(); recordlogtest.Move(t, natsLog(t), dbLog(t, true)) })
 }

@@ -104,7 +104,11 @@ func (c *Client) wanted() (topics []string, subs []*pubsubpb.Subscription) {
 	}
 	if c.Wake {
 		topics = append(topics, c.wake(), c.tell())
-		subs = append(subs, sub(c.wake(), wakeRetention, false, push.Wake))
+		w := sub(c.wake(), wakeRetention, false, push.Wake)
+		if c.Push != nil {
+			w.AckDeadlineSeconds = 600 // the delivery goes on within the request
+		}
+		subs = append(subs, w)
 	}
 	return topics, subs
 }

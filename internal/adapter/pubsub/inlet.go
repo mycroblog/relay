@@ -4,7 +4,6 @@ package pubsub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -106,24 +105,4 @@ func (c *Client) Run(ctx context.Context, g *recordlog.Ingester, log *slog.Logge
 			}
 		}
 	}
-}
-
-// Pushed is a message that Pub/Sub brought by a request.
-type Pushed struct {
-	Message struct {
-		Data        []byte            `json:"data"`
-		Attributes  map[string]string `json:"attributes"`
-		PublishTime time.Time         `json:"publishTime"`
-	} `json:"message"`
-	Subscription string `json:"subscription"`
-}
-
-// ParsePushed reads the body of a request of Pub/Sub.
-func ParsePushed(body []byte) (Pushed, error) {
-	var p Pushed
-	err := json.Unmarshal(body, &p)
-	if err == nil && p.Subscription == "" {
-		err = errors.New("no subscription")
-	}
-	return p, err
 }

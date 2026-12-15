@@ -40,3 +40,12 @@ type Log interface {
 	// Size returns the total size of the records held, as kernel.Record.Size counts it.
 	Size(ctx context.Context) (int64, error)
 }
+
+// Movable is a log that can take over the records of another, with their positions (ADR-0002 §9).
+type Movable interface {
+	Log
+	// Reset empties the partition, and makes the position after last the next.
+	Reset(ctx context.Context, partition int, last int64) error
+	// Restore appends records that were in another log, and keeps the time they were received.
+	Restore(ctx context.Context, records []kernel.Record) ([]kernel.Record, error)
+}

@@ -6,16 +6,18 @@ import (
 	"context"
 	"crypto/rand"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	port "github.com/mycroblog/relay/internal/app/limits"
 )
 
-// How often a process tells that it runs, and after how long without it, it counts no more.
+// How often a process tells that it runs, and how long that holds.
 const (
 	beatEvery = 10 * time.Second
-	beatAge   = 35 * time.Second
+	// Age is after how long without a word a process counts as stopped.
+	Age = 35 * time.Second
 )
 
 // Processes keeps which processes run in a role, in the database.
@@ -35,6 +37,10 @@ type Divided struct {
 	limiter Memory
 	slots   MemorySlots
 	count   atomic.Int64
+
+	mu   sync.Mutex
+	id   string
+	told time.Time
 }
 
 var (
@@ -44,26 +50,50 @@ var (
 
 func (d *Divided) processes() int { return max(int(d.count.Load()), 1) }
 
+// Beat tells that the process runs, unless it told of late.
+func (d *Divided) Beat(ctx context.Context) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.id == "" {
+		d.id = rand.Text()
+	}
+	if time.Since(d.told) < beatEvery/2 {
+		return
+	}
+	n, err := d.Processes.SeeProcess(ctx, d.Role, d.id, Age)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.Logger.WarnContext(ctx, "counting the processes that share the limits", "role", d.Role, "error", err)
+		}
+		return
+	}
+	d.count.Store(int64(n))
+	d.told = time.Now()
+}
+
+// Leave tells that the process runs no more.
+func (d *Divided) Leave(ctx context.Context) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := d.Processes.RemoveProcess(ctx, d.Role, d.id); err != nil {
+		d.Logger.WarnContext(ctx, "leaving the processes that share the limits", "role", d.Role, "error", err)
+	}
+}
+
 // Run tells that the process runs, until ctx ends.
 func (d *Divided) Run(ctx context.Context) {
-	id := rand.Text()
 	t := time.NewTicker(beatEvery)
 	defer t.Stop()
 	for {
-		n, err := d.Processes.SeeProcess(ctx, d.Role, id, beatAge)
-		switch {
-		case err == nil:
-			d.count.Store(int64(n))
-		case ctx.Err() == nil:
-			d.Logger.WarnContext(ctx, "counting the processes that share the limits", "role", d.Role, "error", err)
-		}
+		d.Beat(ctx)
 		select {
 		case <-ctx.Done():
-			out, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			defer cancel()
-			if err := d.Processes.RemoveProcess(out, d.Role, id); err != nil {
-				d.Logger.WarnContext(out, "leaving the processes that share the limits", "role", d.Role, "error", err)
-			}
+			d.Leave(ctx)
 			return
 		case <-t.C:
 		}

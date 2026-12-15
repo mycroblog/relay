@@ -5,11 +5,16 @@ package aws_test
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
 	"github.com/mycroblog/relay/internal/adapter/aws"
@@ -32,8 +37,28 @@ func load(t *testing.T) sdk.Config {
 	return cfg
 }
 
+// oneReceive lets one receive at a time through. SQS gives nothing more of a group while a message of it is held, but
+// moto gives two receives that come at the same moment messages of the same group.
+type oneReceive struct {
+	sdk.HTTPClient
+	mu       sync.Mutex
+	receives atomic.Int64
+}
+
+func (o *oneReceive) Do(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.Header.Get("X-Amz-Target"), ".ReceiveMessage") {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.receives.Add(1)
+	}
+	return o.HTTPClient.Do(r)
+}
+
 func TestInlet(t *testing.T) {
-	c := aws.New(load(t), aws.Options{Prefix: brokertest.Name(), Inlet: true})
+	cfg := load(t)
+	one := &oneReceive{HTTPClient: awshttp.NewBuildableClient()}
+	cfg.HTTPClient = one
+	c := aws.New(cfg, aws.Options{Prefix: brokertest.Name(), Inlet: true})
 	if err := c.Check(t.Context()); err == nil {
 		t.Fatal("no queue, and nothing wrong")
 	}
@@ -52,6 +77,9 @@ func TestInlet(t *testing.T) {
 	}
 	log := slog.New(slog.DiscardHandler)
 	inlettest.Inlet(t, d.Log(), recordlog.NewBatcher(in, 100), func(ctx context.Context, g *recordlog.Ingester) { c.Run(ctx, g, log) })
+	if one.receives.Load() == 0 {
+		t.Error("the receives were not told from the other requests")
+	}
 }
 
 func TestWake(t *testing.T) {

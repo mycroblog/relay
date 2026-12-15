@@ -4,7 +4,6 @@ package recordlog
 
 import (
 	"context"
-	"encoding/binary"
 	"log/slog"
 	"strconv"
 	"sync/atomic"
@@ -68,7 +67,6 @@ func (v *Valkey) Append(ctx context.Context, records []kernel.Record) ([]kernel.
 		if err != nil {
 			continue
 		}
-		b = binary.BigEndian.AppendUint64(b, uint64(r.Received.UnixNano())) //nolint:gosec // read back the same way
 		cmds = append(cmds, v.Client.B().Set().Key(v.key(r.Partition, r.Position)).Value(valkey.BinaryString(b)).Ex(valkeyKeep).Build())
 	}
 	if len(cmds) == 0 {
@@ -105,15 +103,14 @@ func (v *Valkey) Read(ctx context.Context, partition int, after int64, limit int
 	var out []kernel.Record
 	for i, value := range values {
 		s, err := value.ToString()
-		if err != nil || len(s) < 8 {
+		if err != nil {
 			break
 		}
-		r, err := port.Decode([]byte(s[:len(s)-8]))
+		r, err := port.Decode([]byte(s))
 		if err != nil || r.Partition != partition {
 			break
 		}
 		r.Position = after + 1 + int64(i)
-		r.Received = time.Unix(0, int64(binary.BigEndian.Uint64([]byte(s[len(s)-8:])))).UTC() //nolint:gosec // as written
 		out = append(out, r)
 	}
 	if len(out) == 0 {

@@ -18,7 +18,7 @@ import (
 type Log struct{ db *DB }
 
 var (
-	_ recordlog.Log     = Log{}
+	_ recordlog.Movable = Log{}
 	_ recordlog.Inbound = Log{}
 )
 
@@ -216,3 +216,38 @@ func (l Log) Trim(ctx context.Context, partition int, through int64) (int, error
 
 // Size implements recordlog.Log.
 func (l Log) Size(ctx context.Context) (int64, error) { return l.q().Size(ctx) }
+
+// Reset implements recordlog.Movable.
+func (l Log) Reset(ctx context.Context, partition int, last int64) error {
+	return l.write(ctx, func(q *loggen.Queries) error {
+		if err := q.ClearPartition(ctx, int64(partition)); err != nil {
+			return err
+		}
+		return q.PutPartition(ctx, loggen.PutPartitionParams{Partition: int64(partition), LastPosition: last})
+	})
+}
+
+// Restore implements recordlog.Movable.
+func (l Log) Restore(ctx context.Context, records []kernel.Record) ([]kernel.Record, error) {
+	out := slices.Clone(records)
+	all := make([]int, len(out))
+	for i := range all {
+		all[i] = i
+	}
+	err := l.write(ctx, func(q *loggen.Queries) error {
+		if err := appendTo(ctx, q, out, all); err != nil {
+			return err
+		}
+		for i, r := range out {
+			if err := q.SetReceived(ctx, loggen.SetReceivedParams{ReceivedAt: formatTime(records[i].Received), Partition: int64(r.Partition), Position: r.Position}); err != nil {
+				return err
+			}
+			out[i].Received = records[i].Received
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

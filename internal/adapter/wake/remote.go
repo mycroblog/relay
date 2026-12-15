@@ -135,18 +135,24 @@ func (r *Remote) runPublish(ctx context.Context) {
 			return
 		case <-r.kick:
 		}
-		r.mu.Lock()
-		ms := r.pending
-		r.pending = map[Message]struct{}{}
-		r.mu.Unlock()
-		for m := range ms {
-			pctx, cancel := context.WithTimeout(ctx, publishTimeout)
-			err := r.Transport.Publish(pctx, m)
-			cancel()
-			if err != nil && ctx.Err() == nil {
-				// Lost: whoever waits looks on its own after a while (ADR-0002 §7).
-				r.Logger.WarnContext(ctx, "a wake-up was lost", "message", m.String(), "error", err)
-			}
+		r.Flush(ctx)
+	}
+}
+
+// Flush publishes what waits to be, for a process that has the CPU only while it answers a request and so does not
+// run Run (ADR-0013 §1).
+func (r *Remote) Flush(ctx context.Context) {
+	r.mu.Lock()
+	ms := r.pending
+	r.pending = map[Message]struct{}{}
+	r.mu.Unlock()
+	for m := range ms {
+		pctx, cancel := context.WithTimeout(ctx, publishTimeout)
+		err := r.Transport.Publish(pctx, m)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			// Lost: whoever waits looks on its own after a while (ADR-0002 §7).
+			r.Logger.WarnContext(ctx, "a wake-up was lost", "message", m.String(), "error", err)
 		}
 	}
 }

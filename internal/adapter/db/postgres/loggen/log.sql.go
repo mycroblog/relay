@@ -56,6 +56,15 @@ func (q *Queries) Before(ctx context.Context, arg BeforeParams) (int64, error) {
 	return column_1, err
 }
 
+const clearPartition = `-- name: ClearPartition :exec
+DELETE FROM log_records WHERE partition = $1
+`
+
+func (q *Queries) ClearPartition(ctx context.Context, partition int32) error {
+	_, err := q.db.Exec(ctx, clearPartition, partition)
+	return err
+}
+
 const expired = `-- name: Expired :one
 SELECT coalesce(
   (SELECT r.position - 1 FROM log_records r
@@ -158,6 +167,21 @@ func (q *Queries) InsertRecord(ctx context.Context, arg InsertRecordParams) (tim
 	return received_at, err
 }
 
+const putPartition = `-- name: PutPartition :exec
+INSERT INTO log_partitions (partition, last_position, bytes) VALUES ($1, $2, 0)
+ON CONFLICT (partition) DO UPDATE SET last_position = excluded.last_position, bytes = 0
+`
+
+type PutPartitionParams struct {
+	Partition    int32
+	LastPosition int64
+}
+
+func (q *Queries) PutPartition(ctx context.Context, arg PutPartitionParams) error {
+	_, err := q.db.Exec(ctx, putPartition, arg.Partition, arg.LastPosition)
+	return err
+}
+
 const readRecords = `-- name: ReadRecords :many
 SELECT partition, position, id, kind, activity, actor, object, sender, visibility, create_activity, relayed, ld_signature, proof, body,
   received_at
@@ -230,6 +254,22 @@ DELETE FROM log_spilled WHERE id = $1
 
 func (q *Queries) RemoveSpilled(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, removeSpilled, id)
+	return err
+}
+
+const setReceived = `-- name: SetReceived :exec
+UPDATE log_records SET received_at = $1 WHERE partition = $2 AND position = $3
+`
+
+type SetReceivedParams struct {
+	ReceivedAt time.Time
+	Partition  int32
+	Position   int64
+}
+
+// For a record that was in another log.
+func (q *Queries) SetReceived(ctx context.Context, arg SetReceivedParams) error {
+	_, err := q.db.Exec(ctx, setReceived, arg.ReceivedAt, arg.Partition, arg.Position)
 	return err
 }
 

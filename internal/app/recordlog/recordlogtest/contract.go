@@ -5,6 +5,7 @@ package recordlogtest
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -35,7 +36,7 @@ func same(a, b kernel.Record) bool {
 	return a.ID == b.ID && a.Partition == b.Partition && a.Position == b.Position && a.Kind == b.Kind &&
 		a.Activity == b.Activity && a.Actor == b.Actor && a.Object == b.Object && a.Sender == b.Sender &&
 		a.Visibility == b.Visibility && a.Relayed == b.Relayed && a.Create == b.Create && a.Signatures == b.Signatures && bytes.Equal(a.Body, b.Body) &&
-		(a.Received.Equal(b.Received) || b.Received.IsZero())
+		(a.Received.Sub(b.Received).Abs() < time.Millisecond || b.Received.IsZero())
 }
 
 func appendRead(t *testing.T, l recordlog.Log) {
@@ -302,5 +303,68 @@ func Inbound(t *testing.T, l recordlog.Log, in recordlog.Inbound) {
 	}
 	if rs, err := in.AppendOnce(ctx, []kernel.Record{record(1, 1)}); err != nil || rs[0].Position != 4 {
 		t.Fatalf("a forgotten id is new again: %+v %v", rs, err)
+	}
+}
+
+// Move checks that to takes over the records of from, with their positions and times: to holds what is to be dropped.
+func Move(t *testing.T, from recordlog.Log, to recordlog.Movable) {
+	ctx := t.Context()
+	var in []kernel.Record
+	for i := range 250 {
+		in = append(in, record(1, i))
+	}
+	in = append(in, record(2, 300), record(5, 301))
+	if _, err := from.Append(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]int{{1, 30}, {5, 1}} { // the fifth is empty, and goes on after 1
+		if _, err := from.Trim(ctx, c[0], int64(c[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := to.Append(ctx, []kernel.Record{record(1, 900), record(7, 901)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordlog.Move(ctx, from, to, false); !errors.Is(err, recordlog.ErrNotEmpty) {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	n, err := recordlog.Move(ctx, from, to, true)
+	if err != nil || n != 221 {
+		t.Fatal(n, err)
+	}
+	all := func(l recordlog.Log, p int) (out []kernel.Record) {
+		for after := int64(0); ; after = out[len(out)-1].Position {
+			rs, err := l.Read(ctx, p, after, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rs) == 0 {
+				return out
+			}
+			out = append(out, rs...)
+		}
+	}
+	for _, p := range []int{1, 2, 5, 7} {
+		a, b := all(from, p), all(to, p)
+		if len(a) != len(b) {
+			t.Fatalf("partition %d: %d records, not %d", p, len(b), len(a))
+		}
+		for i := range a {
+			if !same(b[i], a[i]) || a[i].Received.Sub(b[i].Received).Abs() >= time.Millisecond {
+				t.Fatalf("partition %d:\n%+v\n%+v", p, b[i], a[i])
+			}
+		}
+	}
+	for p, want := range map[int]int64{1: 251, 2: 2, 5: 2, 7: 1} {
+		out, err := to.Append(ctx, []kernel.Record{record(p, 1000+p)})
+		if err != nil || out[0].Position != want {
+			t.Fatalf("partition %d goes on at %+v %v, not %d", p, out, err, want)
+		}
+	}
+	a, _ := from.Size(ctx)
+	b, _ := to.Size(ctx)
+	if more := b - a - int64(4)*record(1, 1001).Size(); more != 0 {
+		t.Fatalf("size %d, then %d: %d more", a, b, more)
 	}
 }

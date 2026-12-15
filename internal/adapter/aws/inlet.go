@@ -146,19 +146,39 @@ func (i *Inlet) Append(ctx context.Context, records []kernel.Record) ([]kernel.R
 	return slices.Clone(records), nil
 }
 
-// Run moves the records from SQS to the log until ctx ends.
+// inletPoll is how long a receive from the inlet waits for a record. A process that stops lets it end: SQS may have
+// given it records, which nobody else would get before the hold ends.
+const inletPoll = 5 * time.Second
+
+// Run moves the records from SQS to the log until ctx ends. One receiver at a time asks for records, so that an idle
+// process asks little; the others move what came.
 func (c *Client) Run(ctx context.Context, g *recordlog.Ingester, log *slog.Logger) {
 	var wg sync.WaitGroup
+	turn := make(chan struct{}, 1)
 	for range receivers {
 		wg.Go(func() {
 			u := ""
-			for ctx.Err() == nil {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case turn <- struct{}{}:
+				}
+				if ctx.Err() != nil {
+					<-turn
+					return
+				}
+				var ms []types.Message
 				var err error
 				if u == "" {
 					u, err = c.url(ctx, c.records())
 				}
 				if err == nil {
-					err = c.receive(ctx, u, g, log)
+					ms, err = c.receive(ctx, u)
+				}
+				<-turn
+				if err == nil && len(ms) > 0 {
+					err = c.ingest(ctx, u, ms, g, log)
 				}
 				if err != nil && ctx.Err() == nil {
 					log.WarnContext(ctx, "moving records out of the inlet", "error", err)
@@ -173,18 +193,24 @@ func (c *Client) Run(ctx context.Context, g *recordlog.Ingester, log *slog.Logge
 	wg.Wait()
 }
 
-// receive moves one batch. SQS gives nothing more of an author while a message of them is held: what fails here is
-// given again before what comes after it.
-func (c *Client) receive(ctx context.Context, u string, g *recordlog.Ingester, log *slog.Logger) error {
+func (c *Client) receive(ctx context.Context, u string) ([]types.Message, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inletPoll+10*time.Second)
+	defer cancel()
 	out, err := c.sqs.ReceiveMessage(ctx, &sqs.ReceiveMessageInput{
-		QueueUrl: aws.String(u), MaxNumberOfMessages: batch, WaitTimeSeconds: int32(longPoll / time.Second),
+		QueueUrl: aws.String(u), MaxNumberOfMessages: batch, WaitTimeSeconds: int32(inletPoll / time.Second),
 		MessageSystemAttributeNames: []types.MessageSystemAttributeName{types.MessageSystemAttributeNameSentTimestamp},
 	})
-	if err != nil || len(out.Messages) == 0 {
-		return err
+	if err != nil {
+		return nil, err
 	}
+	return out.Messages, nil
+}
+
+// ingest moves one batch. SQS gives nothing more of an author while a message of them is held: what fails here is
+// given again before what comes after it.
+func (c *Client) ingest(ctx context.Context, u string, ms []types.Message, g *recordlog.Ingester, log *slog.Logger) error {
 	var as []recordlog.Arrival
-	for _, m := range out.Messages {
+	for _, m := range ms {
 		a, err := parse(aws.ToString(m.Body))
 		if err != nil {
 			log.ErrorContext(ctx, "the inlet gave what is not a record; it is dropped", "error", err, "message", aws.ToString(m.MessageId))
@@ -199,10 +225,10 @@ func (c *Client) receive(ctx context.Context, u string, g *recordlog.Ingester, l
 	ictx, cancel := context.WithTimeout(ctx, hold/2)
 	defer cancel()
 	if err := g.Ingest(ictx, as); err != nil {
-		c.giveBack(ctx, u, out.Messages)
+		c.giveBack(ctx, u, ms)
 		return err
 	}
-	return c.remove(ctx, u, out.Messages) // when it fails, they are given again, and not appended again
+	return c.remove(ctx, u, ms) // when it fails, they are given again, and not appended again
 }
 
 func (c *Client) remove(ctx context.Context, u string, ms []types.Message) error {

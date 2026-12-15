@@ -35,7 +35,7 @@ type NATS struct {
 	seen map[int]int64 // the last position known of each partition: an answer that knows less is late
 }
 
-var _ port.Log = (*NATS)(nil)
+var _ port.Movable = (*NATS)(nil)
 
 // ErrBehind means that the replicas that answered do not have yet what the log took: it is tried again.
 var ErrBehind = errors.New("recordlog: the replicas of NATS that answered are behind")
@@ -140,6 +140,13 @@ func (l *NATS) payload() error {
 // the positions keep it.
 func (l *NATS) Append(ctx context.Context, records []kernel.Record) ([]kernel.Record, error) {
 	out := slices.Clone(records)
+	for i := range out {
+		out[i].Received = time.Time{} // NATS tells it
+	}
+	return l.append(ctx, out)
+}
+
+func (l *NATS) append(ctx context.Context, out []kernel.Record) ([]kernel.Record, error) {
 	data := make([][]byte, len(out))
 	for i, r := range out {
 		b, err := port.Encode(r)
@@ -221,46 +228,53 @@ func (l *NATS) state(ctx context.Context, p int) (state, error) {
 
 // get asks any replica for messages of the partition.
 func (l *NATS) get(ctx context.Context, p int, req map[string]any) ([]kernel.Record, error) {
+	recs, _, err := l.stamped(ctx, p, req)
+	return recs, err
+}
+
+// stamped is get, with the time that NATS took the last of the messages.
+func (l *NATS) stamped(ctx context.Context, p int, req map[string]any) (out []kernel.Record, stamp time.Time, err error) {
 	req["next_by_subj"] = l.subject(p)
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, err
+		return nil, stamp, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, ackTimeout)
 	defer cancel()
 	inbox := l.conn.NewInbox()
 	sub, err := l.conn.SubscribeSync(inbox)
 	if err != nil {
-		return nil, err
+		return nil, stamp, err
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	if err := l.conn.PublishRequest("$JS.API.DIRECT.GET."+l.stream(p), inbox, body); err != nil {
-		return nil, err
+		return nil, stamp, err
 	}
-	var out []kernel.Record
 	for {
 		m, err := sub.NextMsgWithContext(ctx)
 		if err != nil {
-			return nil, err
+			return nil, stamp, err
 		}
 		if status := m.Header.Get("Status"); status != "" {
 			switch status {
 			case "204", "404": // the end of the batch; nothing found
-				return out, nil
+				return out, stamp, nil
 			}
-			return nil, fmt.Errorf("recordlog: NATS answered %s %s", status, m.Header.Get("Description"))
+			return nil, stamp, fmt.Errorf("recordlog: NATS answered %s %s", status, m.Header.Get("Description"))
 		}
 		r, err := port.Decode(m.Data)
 		if err != nil {
-			return nil, err
+			return nil, stamp, err
 		}
 		if r.Position, err = strconv.ParseInt(m.Header.Get("Nats-Sequence"), 10, 64); err != nil {
-			return nil, err
+			return nil, stamp, err
 		}
-		if r.Received, err = time.Parse(time.RFC3339Nano, m.Header.Get("Nats-Time-Stamp")); err != nil {
-			return nil, err
+		if stamp, err = time.Parse(time.RFC3339Nano, m.Header.Get("Nats-Time-Stamp")); err != nil {
+			return nil, stamp, err
 		}
-		r.Received = r.Received.UTC()
+		if r.Received.IsZero() { // else it came from another log (Restore)
+			r.Received = stamp.UTC()
+		}
 		out = append(out, r)
 	}
 }
@@ -333,8 +347,8 @@ func (l *NATS) before(ctx context.Context, p int, s state, at time.Time) (int64,
 			return recs[0].Position - 1, nil
 		}
 		// Nothing at or after the time, if the replica has the last record.
-		recs, err = l.get(ctx, p, map[string]any{"seq": s.last, "batch": 1})
-		if err == nil && (len(recs) == 0 || !recs[0].Received.Before(at)) {
+		recs, stamp, err := l.stamped(ctx, p, map[string]any{"seq": s.last, "batch": 1})
+		if err == nil && (len(recs) == 0 || !stamp.Before(at)) {
 			err = ErrBehind
 		}
 		return s.last, err
@@ -376,9 +390,14 @@ func (l *NATS) Trim(ctx context.Context, partition int, through int64) (int, err
 	if s.held == 0 || through < s.first {
 		return 0, nil
 	}
+	return l.purge(ctx, partition, through+1)
+}
+
+// purge removes what is before the position, and returns how many it removed.
+func (l *NATS) purge(ctx context.Context, partition int, before int64) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, ackTimeout)
 	defer cancel()
-	body, err := json.Marshal(map[string]any{"seq": through + 1})
+	body, err := json.Marshal(map[string]any{"seq": before})
 	if err != nil {
 		return 0, err
 	}
@@ -411,3 +430,32 @@ func (l *NATS) Size(ctx context.Context) (int64, error) {
 
 // Prefix is what the names of the log's streams start with.
 func (l *NATS) Prefix() string { return l.prefix }
+
+// Reset implements port.Movable: the stream is made again.
+func (l *NATS) Reset(ctx context.Context, partition int, last int64) error {
+	s, err := l.js.Stream(ctx, l.stream(partition))
+	if err != nil {
+		return err
+	}
+	if err := l.js.DeleteStream(ctx, l.stream(partition)); err != nil {
+		return err
+	}
+	if _, err := l.js.CreateStream(ctx, l.config(partition, s.CachedInfo().Config.Metadata[identityKey])); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	delete(l.seen, partition)
+	l.mu.Unlock()
+	if last == 0 {
+		return nil
+	}
+	// The positions go on from the last.
+	_, err = l.purge(ctx, partition, last+1)
+	return err
+}
+
+// Restore implements port.Movable. NATS gives its own time too, by which the record expires later than it would
+// have.
+func (l *NATS) Restore(ctx context.Context, records []kernel.Record) ([]kernel.Record, error) {
+	return l.append(ctx, slices.Clone(records))
+}

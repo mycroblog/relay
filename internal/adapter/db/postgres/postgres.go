@@ -149,3 +149,13 @@ func (d *DB) SeeProcess(ctx context.Context, role, id string, age time.Duration)
 func (d *DB) RemoveProcess(ctx context.Context, role, id string) error {
 	return platformgen.New(d.Pool).RemoveProcess(ctx, platformgen.RemoveProcessParams{Role: role, ID: id})
 }
+
+// CountProcesses returns how many processes run in the role: those seen within the age.
+func (d *DB) CountProcesses(ctx context.Context, role string, age time.Duration) (int, error) {
+	q := platformgen.New(d.Pool)
+	if err := q.ForgetProcesses(ctx, age.Seconds()); err != nil {
+		return 0, err
+	}
+	n, err := q.CountProcesses(ctx, role)
+	return int(n), err
+}

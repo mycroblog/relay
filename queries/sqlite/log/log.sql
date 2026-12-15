@@ -74,3 +74,14 @@ DELETE FROM log_spilled WHERE id = @id;
 
 -- name: ForgetSpilled :exec
 DELETE FROM log_spilled WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || CAST(@age_seconds AS TEXT) || ' seconds');
+
+-- name: SetReceived :exec
+-- For a record that was in another log.
+UPDATE log_records SET received_at = @received_at WHERE partition = @partition AND position = @position;
+
+-- name: ClearPartition :exec
+DELETE FROM log_records WHERE partition = @partition;
+
+-- name: PutPartition :exec
+INSERT INTO log_partitions (partition, last_position, bytes) VALUES (@partition, @last_position, 0)
+ON CONFLICT (partition) DO UPDATE SET last_position = excluded.last_position, bytes = 0;
