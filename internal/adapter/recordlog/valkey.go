@@ -15,7 +15,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
-// The pace of Valkey. Provisional until phase 9.
+// The pace of Valkey.
 const (
 	valkeyKeep    = time.Hour              // how long a record is held: the groups that keep up read it within it
 	valkeyTimeout = 250 * time.Millisecond // one exchange: the database answers when Valkey does not

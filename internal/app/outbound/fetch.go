@@ -81,7 +81,7 @@ func (f *Fetcher) Fetch(ctx context.Context, raw string) (Document, error) {
 }
 
 func (f *Fetcher) get(ctx context.Context, u *url.URL, scheme signature.Scheme) (*Response, error) {
-	h, err := signature.Sign(signature.Outgoing{Method: http.MethodGet, URL: u, Now: f.Now()}, f.Key(), scheme)
+	h, err := sign(ctx, signature.Outgoing{Method: http.MethodGet, URL: u, Now: f.Now()}, f.Key(), scheme)
 	if err != nil {
 		return nil, err
 	}

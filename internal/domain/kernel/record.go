@@ -79,8 +79,7 @@ func (r Record) Size() int64 {
 	return int64(len(r.Body) + len(r.ID) + len(r.Activity) + len(r.Actor) + len(r.Object) + len(r.Sender) + len(r.Create))
 }
 
-// Partitions is the number of partitions of the log. It is fixed (ADR-0002 §2); provisional until phase 9
-// (project/plan/implementation.md).
+// Partitions is the number of partitions of the log. It is fixed (ADR-0002 §2).
 const Partitions = 64
 
 // PartitionOf returns the partition of an author: the records of one author keep their order in it.

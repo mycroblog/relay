@@ -13,7 +13,7 @@ import (
 	"github.com/mycroblog/relay/internal/app/outbound"
 )
 
-// The pace of the responses. Provisional until phase 9.
+// The pace of the responses.
 const (
 	responseLease    = 2 * time.Minute // longer than a delivery's time limit
 	responseIdle     = 5 * time.Second // how often the responder looks when nothing wakes it

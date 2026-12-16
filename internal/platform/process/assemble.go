@@ -36,7 +36,7 @@ import (
 	"github.com/mycroblog/relay/web"
 )
 
-// appendBatch is the most records in one append to the log (ADR-0002 §4). Provisional until phase 9.
+// appendBatch is the most records in one append to the log (ADR-0002 §4).
 const appendBatch = 256
 
 // stores are the modules' stores of the database, and its log.
@@ -100,6 +100,7 @@ func assemble(cfg *config.Config, log *slog.Logger, s stores, keys signature.Rel
 	client := outboundadapter.New(options)
 	var mu sync.RWMutex
 	currentKeys := func() signature.RelayKeys { mu.RLock(); defer mu.RUnlock(); return keys }
+	s.schemes = &outbound.CachedSchemes{Schemes: s.schemes}
 	fetcher := &outbound.Fetcher{Client: client, Key: func() signature.Signer { return currentKeys().Current() }, Schemes: s.schemes, Now: now}
 	// The key per host changes while the relay changes keys (ADR-0005 §5).
 	rotation := &appsig.Rotation{Store: s.rotation, Keys: currentKeys, Host: cfg.Host, Logger: log}

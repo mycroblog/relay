@@ -35,7 +35,7 @@ func (s *Sender) Post(ctx context.Context, inbox string, body []byte) (*Response
 	}
 	host := u.Hostname()
 	post := func(key signature.Signer, scheme signature.Scheme) (*Response, error) {
-		h, err := signature.Sign(signature.Outgoing{Method: http.MethodPost, URL: u, Body: body, Now: s.Now()}, key, scheme)
+		h, err := sign(ctx, signature.Outgoing{Method: http.MethodPost, URL: u, Body: body, Now: s.Now()}, key, scheme)
 		if err != nil {
 			return nil, err
 		}

@@ -12,7 +12,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
-// PatrolEvery is how often the patrol goes round. Provisional until phase 9.
+// PatrolEvery is how often the patrol goes round.
 const PatrolEvery = time.Minute
 
 // Patrol trims the log and forgets the participants that left (ADR-0002 §8, ADR-0004 §6).

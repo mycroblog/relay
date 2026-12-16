@@ -19,8 +19,8 @@ const (
 	AnnounceCreate Form = "announce-create" // the relay's Announce of the post's Create
 )
 
-// EditDelay is how long after it was taken an edit of a post from a sender that caches its posts goes to a
-// receiver that fetches the post again: longer than Mastodon's cache of three minutes (ADR-0007 §3.7).
+// EditDelay is how long after it was taken an edit of a post, or a change of its author, from a sender that caches
+// these goes to a receiver that fetches them again: longer than Mastodon's cache of three minutes (ADR-0007 §3.7).
 const EditDelay = 4 * time.Minute
 
 // Receiver is a participant as the choice of a form sees it.
@@ -64,7 +64,7 @@ func Choose(r kernel.Record, to Receiver, sender Capabilities) Choice {
 	if to.Caps.RejectsForwarded {
 		return Choice{}
 	}
-	return Choice{Form: AsOriginal}
+	return Choice{Form: AsOriginal, Delayed: r.Kind == kernel.ActorUpdate && to.Caps.RefetchesActors && sender.CachesPosts} // 7
 }
 
 // newPost picks the form of a post that is new to the receiver: the original when it takes it, or the

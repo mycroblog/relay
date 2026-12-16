@@ -29,9 +29,11 @@ type Capabilities struct {
 	CreateAnnounceEdits bool
 	// RefetchesEdits tells that a forwarded edit is a sign to fetch the post again (ADR-0007 §3.7).
 	RefetchesEdits bool
+	// RefetchesActors tells the same of a forwarded change of the author.
+	RefetchesActors bool
 
 	// As a sender: ServesCreate tells that the URI of a Create can be fetched (GoToSocial answers 404), and
-	// CachesPosts that a post is served from a cache that an edit does not clear (Mastodon, three minutes).
+	// CachesPosts that a post or an actor is served from a cache that a change does not clear (Mastodon, three minutes).
 	ServesCreate bool
 	CachesPosts  bool
 }
@@ -43,7 +45,7 @@ var (
 	misskey    = Capabilities{Create: IfSigned, Boost: IfSigned, ServesCreate: true}
 	gotosocial = Capabilities{Create: Takes, Boost: Drops, RefetchesEdits: true}
 	akkoma     = Capabilities{Create: Drops, Boost: Drops, RejectsForwarded: true, ServesCreate: true}
-	my         = Capabilities{Create: Takes, Boost: Takes, RefetchesEdits: true, ServesCreate: true}
+	my         = Capabilities{Create: Takes, Boost: Takes, RefetchesEdits: true, RefetchesActors: true, ServesCreate: true}
 	// Unknown is for a server whose software is not in the table: it wants an LD signature, and an original
 	// that it cannot use does it no harm (ADR-0007 §2, §4).
 	Unknown = Capabilities{Create: IfSigned, Boost: IfSigned, ServesCreate: true}

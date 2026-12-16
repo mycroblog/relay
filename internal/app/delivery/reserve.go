@@ -10,7 +10,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/delivery"
 )
 
-// The pace of the reservations. Provisional until phase 9.
+// The pace of the reservations.
 const (
 	ReserveIdle  = 5 * time.Second // how often the reservations are looked at
 	ReserveBatch = 64
@@ -69,6 +69,7 @@ func (r *Reserver) Once(ctx context.Context) (int, error) {
 		})
 	}
 	wg.Wait()
+	w.took(ctx)
 	close(errs)
 	return len(rs), <-errs
 }
@@ -89,10 +90,12 @@ func (r *Reserver) send(ctx context.Context, ts Targets, res Reservation, b *bod
 	if len(recs) == 0 || recs[0].Position != res.Record.Position {
 		return w.Store.Finish(ctx, res, &GivenUp{Host: res.Host, Reason: Expired, Count: 1})
 	}
+	until := w.now().Add(SendTimeout + 2*Margin)
 	j := &job{rec: &recs[0], choice: delivery.Choice{Form: res.Form}}
-	u := w.sender.one(ctx, w.now().Add(SendTimeout+2*Margin), t, j, b)
+	u := w.sender.one(ctx, w.sender.aside, func() time.Time { return until }, t, j, b, nil)
 	switch {
 	case u != nil:
+		u.Records = nil // it is not given up for failing, but when it is too old
 		h, err := w.Store.Unwell(ctx, res.Host, *u)
 		if err != nil {
 			return err

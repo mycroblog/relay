@@ -12,7 +12,7 @@ import (
 )
 
 // passTime is how long a pass takes up new work within a request: the round that is going then has its own end, and
-// Pub/Sub waits ten minutes for the answer. Provisional until phase 9.
+// Pub/Sub waits ten minutes for the answer.
 const passTime = 5 * time.Minute
 
 // pass does the work of the delivery role within a request, where no loop can run beside the requests

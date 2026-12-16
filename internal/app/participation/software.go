@@ -13,7 +13,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
-// The pace of reading the participants' nodeinfo (ADR-0006 §6). Provisional until phase 9.
+// The pace of reading the participants' nodeinfo (ADR-0006 §6).
 const (
 	SoftwareInterval = 24 * time.Hour
 	softwareIdle     = time.Minute

@@ -36,8 +36,7 @@ type activity struct {
 	Object json.RawMessage `json:"object"`
 }
 
-// RetryLater is the Retry-After of a refusal with 503 that has no time of its own (ADR-0011 §4). Provisional until
-// phase 9.
+// RetryLater is the Retry-After of a refusal with 503 that has no time of its own (ADR-0011 §4).
 const RetryLater = 30 * time.Second
 
 // refusal is an answer that is not a success: the status, a short reason in plain text, and a name of the reason

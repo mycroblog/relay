@@ -172,16 +172,31 @@ func detached(m map[string]app.Detached, host string) app.Detached {
 
 func (s DeliveryStore) health(ctx context.Context, before time.Time) (map[string]app.Health, error) {
 	rows, err := s.q().Health(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string]app.Health, len(rows))
 	for _, r := range rows {
-		h := app.Health{Failures: int(r.Failures), Reason: r.Reason, NextTry: before.Add(secondsOf(r.Wait)), StuckTries: int(r.StuckTries),
-			OthersThrough: r.OthersThrough}
-		if r.StuckPosition > 0 {
-			h.Stuck = app.Ref{Partition: int(r.StuckPartition), Position: r.StuckPosition}
+		out[r.Host] = app.Health{Failures: int(r.Failures), Reason: r.Reason, NextTry: before.Add(secondsOf(r.Wait))}
+	}
+	failing, err := s.q().Failing(ctx)
+	for _, f := range failing {
+		h := out[f.Host]
+		if h.Failing == nil {
+			h.Failing = map[app.Ref]app.Fail{}
 		}
-		out[r.Host] = h
+		h.Failing[app.Ref{Partition: int(f.Partition), Position: f.Position}] = app.Fail{Tries: int(f.Tries), NextTry: before.Add(secondsOf(f.Wait)), OthersThrough: f.OthersThrough}
+		out[f.Host] = h
 	}
 	return out, err
+}
+
+// dropDone drops what is kept of a participant's records in a partition up to a position.
+func dropDone(ctx context.Context, q *deliverygen.Queries, host string, part int, at int64) error {
+	if err := q.DropFailing(ctx, deliverygen.DropFailingParams{Host: host, Partition: int4(part), Position: at}); err != nil {
+		return err
+	}
+	return q.DropExceptions(ctx, deliverygen.DropExceptionsParams{Host: host, Partition: int4(part), Position: at})
 }
 
 // Commit implements app.Store.
@@ -209,7 +224,7 @@ func (s DeliveryStore) Commit(ctx context.Context, l app.Lease, p app.Progress, 
 				if err := q.DropDetached(ctx, deliverygen.DropDetachedParams{Host: host, Partition: int4(part)}); err != nil {
 					return err
 				}
-				if err := q.DropExceptions(ctx, deliverygen.DropExceptionsParams{Host: host, Partition: int4(part), Position: math.MaxInt64}); err != nil {
+				if err := dropDone(ctx, q, host, part, math.MaxInt64); err != nil {
 					return err
 				}
 			}
@@ -231,7 +246,7 @@ func (s DeliveryStore) Commit(ctx context.Context, l app.Lease, p app.Progress, 
 				if err := q.SetDetached(ctx, deliverygen.SetDetachedParams{Host: host, Partition: int4(part), Position: at}); err != nil {
 					return err
 				}
-				if err := q.DropExceptions(ctx, deliverygen.DropExceptionsParams{Host: host, Partition: int4(part), Position: at}); err != nil {
+				if err := dropDone(ctx, q, host, part, at); err != nil {
 					return err
 				}
 			}
@@ -248,7 +263,7 @@ func (s DeliveryStore) Commit(ctx context.Context, l app.Lease, p app.Progress, 
 				if err := q.DropDetached(ctx, deliverygen.DropDetachedParams{Host: host, Partition: int4(part)}); err != nil {
 					return err
 				}
-				if err := q.DropExceptions(ctx, deliverygen.DropExceptionsParams{Host: host, Partition: int4(part), Position: math.MaxInt64}); err != nil {
+				if err := dropDone(ctx, q, host, part, math.MaxInt64); err != nil {
 					return err
 				}
 			}
@@ -268,6 +283,18 @@ func (s DeliveryStore) Commit(ctx context.Context, l app.Lease, p app.Progress, 
 				return err
 			}
 			refusals[host] = n
+		}
+		for host, refs := range p.Failed {
+			for _, ref := range refs {
+				tries, err := q.CountFailingAlone(ctx, deliverygen.CountFailingAloneParams{Host: host, Partition: int4(ref.Partition), Position: ref.Position})
+				if err != nil {
+					return err
+				}
+				if err := q.PutOffFailing(ctx, deliverygen.PutOffFailingParams{WaitSeconds: delivery.Backoff(int(tries), 0).Seconds(), Host: host,
+					Partition: int4(ref.Partition), Position: ref.Position}); err != nil {
+					return err
+				}
+			}
 		}
 		for host, u := range p.Unwell {
 			if _, err := unwell(ctx, q, host, u, before); err != nil {
@@ -322,15 +349,18 @@ func givenUp(ctx context.Context, q *deliverygen.Queries, gs []app.GivenUp) erro
 }
 
 func unwell(ctx context.Context, q *deliverygen.Queries, host string, u app.Unwell, before time.Time) (app.Health, error) {
-	row, err := q.MarkUnwell(ctx, deliverygen.MarkUnwellParams{Host: host, Reason: u.Reason,
-		StuckPartition: int4(u.Stuck.Partition), StuckPosition: u.Stuck.Position})
+	failures, err := q.MarkUnwell(ctx, deliverygen.MarkUnwellParams{Host: host, Reason: u.Reason})
 	if err != nil {
 		return app.Health{}, err
 	}
+	for _, ref := range u.Records {
+		if err := q.CountFailing(ctx, deliverygen.CountFailingParams{Host: host, Partition: int4(ref.Partition), Position: ref.Position}); err != nil {
+			return app.Health{}, err
+		}
+	}
 	wait, err := q.SetNextTry(ctx, deliverygen.SetNextTryParams{
-		WaitSeconds: delivery.Backoff(int(row.Failures), u.RetryAfter).Seconds(), Host: host})
-	return app.Health{Failures: int(row.Failures), NextTry: before.Add(secondsOf(wait)), Reason: u.Reason,
-		Stuck: u.Stuck, StuckTries: int(row.StuckTries)}, err
+		WaitSeconds: delivery.Backoff(int(failures), u.RetryAfter).Seconds(), Host: host})
+	return app.Health{Failures: int(failures), NextTry: before.Add(secondsOf(wait)), Reason: u.Reason}, err
 }
 
 // Release implements app.Store.
@@ -398,11 +428,18 @@ func (s DeliveryStore) Probe(ctx context.Context, host string, hold time.Duratio
 
 // Recovered implements app.Store.
 func (s DeliveryStore) Recovered(ctx context.Context, host string) error {
-	return s.qw().Recover(ctx, host)
+	return s.inTx(ctx, func(q *deliverygen.Queries) error {
+		if err := q.Recover(ctx, host); err != nil {
+			return err
+		}
+		return q.OthersThrough(ctx, host)
+	})
 }
 
 // Took implements app.Store.
-func (s DeliveryStore) Took(ctx context.Context, host string) error { return s.qw().Took(ctx, host) }
+func (s DeliveryStore) Took(ctx context.Context, hosts []string) error {
+	return s.qw().Took(ctx, hosts)
+}
 
 // Due implements app.Store.
 func (s DeliveryStore) Due(ctx context.Context, limit int, hold time.Duration) ([]app.Reservation, error) {
@@ -474,7 +511,7 @@ func (s DeliveryStore) Floors(ctx context.Context, groups int) (map[int]int64, e
 // Forget implements app.Store.
 func (s DeliveryStore) Forget(ctx context.Context, host string) error {
 	return s.inTx(ctx, func(q *deliverygen.Queries) error {
-		return errors.Join(q.ForgetDetached(ctx, host), q.ForgetJoined(ctx, host), q.ForgetExceptions(ctx, host), q.ForgetReceiver(ctx, host),
+		return errors.Join(q.ForgetDetached(ctx, host), q.ForgetJoined(ctx, host), q.ForgetExceptions(ctx, host), q.ForgetFailing(ctx, host), q.ForgetReceiver(ctx, host),
 			q.ForgetReservations(ctx, host), q.ForgetGivenUp(ctx, host), q.ForgetRecentGivenUp(ctx, host))
 	})
 }

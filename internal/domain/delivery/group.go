@@ -5,22 +5,29 @@ package delivery
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"net/http"
 	"time"
 
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
-// The numbers of the delivery. Provisional until phase 9 (project/plan/implementation.md).
+// The numbers of the delivery.
 const (
 	// Groups is the number of groups of participants without a condition of their own; as many again hold
 	// those with one (ADR-0004 §1).
 	Groups = 8
-	// Majority is the share of a group that, once done with a batch, lets the rest be detached after Grace.
-	Majority = 0.9
-	Grace    = 5 * time.Second
-	// StuckAfter is how many tries of one record failing as unwell make the delivery try another author's
-	// record, to tell a problem of the record from one of the receiver (ADR-0004 §5).
-	StuckAfter = 3
+	// Grace is how much longer than the others a participant may take over a batch before it is put out of the group.
+	Grace = 500 * time.Millisecond
+	// UnwellAfter is how many records of different authors in a row that fail make a participant not well, when
+	// there are as many.
+	UnwellAfter = 3
+	// StuckAfter is how many tries of one record fail with 500, while others go through, before it is given up: about
+	// five minutes by Backoff. A 500 is mostly the record's doing (ADR-0004 §5).
+	StuckAfter = 6
+	// AwayAfter is the same for the failures that tell of the receiver and not of the record, such as 503 and no
+	// answer in time: about twenty minutes. A receiver of which a part is away answers so to some requests by
+	// chance, and loses nothing by it.
+	AwayAfter = 8
 	// RefusalsToPause is how many new posts in a row a receiver refuses before the delivery to it is paused
 	// and the operator is shown (ADR-0004 §5).
 	RefusalsToPause = 50
@@ -72,3 +79,20 @@ func Backoff(failures int, retryAfter time.Duration) time.Duration {
 	d = min(d, MaxBackoff)
 	return max(d, min(retryAfter, MaxRetryAfter))
 }
+
+// GiveUpAfter returns how many tries of one record may fail while others go through. status is that of the last
+// answer, 0 for none.
+func GiveUpAfter(status int) int {
+	if status == http.StatusInternalServerError {
+		return StuckAfter
+	}
+	return AwayAfter
+}
+
+// Late returns how long a participant may keep the relay waiting over a batch when the others took about typical: one
+// that takes longer is put out of the group (ADR-0004 §4).
+func Late(typical time.Duration) time.Duration { return Grace + 3*typical }
+
+// Alone is the same while none of the others is done: the grace for each of the turns that the requests of the batch
+// take at the least, one after another.
+func Alone(turns int) time.Duration { return Grace * time.Duration(max(turns, 1)) }

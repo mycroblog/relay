@@ -24,7 +24,7 @@ import (
 	port "github.com/mycroblog/relay/internal/app/outbound"
 )
 
-// The limits. Provisional until the measurements of phase 9 set them (project/plan/implementation.md).
+// The limits.
 const (
 	fetchMaxBody     = 1 << 20  // Mastodon reads at most 1 MiB of a fetched document
 	deliverMaxBody   = 4 << 10  // a delivery needs only the status; the rest is for the operator's eyes

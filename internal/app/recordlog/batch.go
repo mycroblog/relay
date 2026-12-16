@@ -11,8 +11,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
-// AppendTimeout bounds one append of a batch: the batch does not end with the caller that started it. Provisional
-// until phase 9 (project/plan/implementation.md).
+// AppendTimeout bounds one append of a batch: the batch does not end with the caller that started it.
 const AppendTimeout = 10 * time.Second
 
 // Batcher appends the records that arrive in a process at the same time in one append, and so in one

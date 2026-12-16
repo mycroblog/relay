@@ -14,7 +14,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
-// The pace of the filler. Provisional until phase 9.
+// The pace of the filler.
 const (
 	// FetchTimeout bounds the fetch of one post.
 	FetchTimeout = 30 * time.Second

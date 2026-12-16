@@ -185,6 +185,42 @@ func (q *Queries) ClaimProbe(ctx context.Context, arg ClaimProbeParams) ([]strin
 	return items, nil
 }
 
+const countFailing = `-- name: CountFailing :exec
+INSERT INTO delivery_failing (host, partition, position) VALUES (?1, ?2, ?3)
+ON CONFLICT (host, partition, position) DO UPDATE SET tries = delivery_failing.tries + 1
+`
+
+type CountFailingParams struct {
+	Host      string
+	Partition int64
+	Position  int64
+}
+
+func (q *Queries) CountFailing(ctx context.Context, arg CountFailingParams) error {
+	_, err := q.db.ExecContext(ctx, countFailing, arg.Host, arg.Partition, arg.Position)
+	return err
+}
+
+const countFailingAlone = `-- name: CountFailingAlone :one
+INSERT INTO delivery_failing (host, partition, position, others_through) VALUES (?1, ?2, ?3, 1)
+ON CONFLICT (host, partition, position) DO UPDATE SET tries = delivery_failing.tries + 1, others_through = excluded.others_through
+RETURNING tries
+`
+
+type CountFailingAloneParams struct {
+	Host      string
+	Partition int64
+	Position  int64
+}
+
+// The record failed while others went through.
+func (q *Queries) CountFailingAlone(ctx context.Context, arg CountFailingAloneParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countFailingAlone, arg.Host, arg.Partition, arg.Position)
+	var tries int64
+	err := row.Scan(&tries)
+	return tries, err
+}
+
 const countGivenUp = `-- name: CountGivenUp :exec
 INSERT INTO delivery_given_up (host, reason, total) VALUES (?1, ?2, ?3)
 ON CONFLICT (host, reason) DO UPDATE SET total = delivery_given_up.total + excluded.total
@@ -295,6 +331,22 @@ func (q *Queries) DropExceptions(ctx context.Context, arg DropExceptionsParams) 
 	return err
 }
 
+const dropFailing = `-- name: DropFailing :exec
+DELETE FROM delivery_failing WHERE host = ?1 AND partition = ?2 AND position <= ?3
+`
+
+type DropFailingParams struct {
+	Host      string
+	Partition int64
+	Position  int64
+}
+
+// Drops the failing records of a partition up to a position.
+func (q *Queries) DropFailing(ctx context.Context, arg DropFailingParams) error {
+	_, err := q.db.ExecContext(ctx, dropFailing, arg.Host, arg.Partition, arg.Position)
+	return err
+}
+
 const dueReservations = `-- name: DueReservations :many
 UPDATE delivery_reservations SET token = ?1, send_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(?2 AS TEXT) || ' seconds')
 WHERE (host, partition, position) IN (
@@ -380,6 +432,51 @@ func (q *Queries) ExceptionsIn(ctx context.Context, arg ExceptionsInParams) ([]D
 	return items, nil
 }
 
+const failing = `-- name: Failing :many
+SELECT host, partition, position, tries, others_through,
+  CAST(coalesce((julianday(next_try_at) - julianday('now')) * 86400.0, 0) AS REAL) AS wait
+FROM delivery_failing
+`
+
+type FailingRow struct {
+	Host          string
+	Partition     int64
+	Position      int64
+	Tries         int64
+	OthersThrough int64
+	Wait          float64
+}
+
+func (q *Queries) Failing(ctx context.Context) ([]FailingRow, error) {
+	rows, err := q.db.QueryContext(ctx, failing)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FailingRow{}
+	for rows.Next() {
+		var i FailingRow
+		if err := rows.Scan(
+			&i.Host,
+			&i.Partition,
+			&i.Position,
+			&i.Tries,
+			&i.OthersThrough,
+			&i.Wait,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const fallDetached = `-- name: FallDetached :exec
 INSERT INTO delivery_detached (host, partition, position) VALUES (?1, ?2, ?3)
 ON CONFLICT (host, partition) DO UPDATE SET position = min(delivery_detached.position, excluded.position)
@@ -432,6 +529,15 @@ DELETE FROM delivery_exceptions WHERE host = ?1
 
 func (q *Queries) ForgetExceptions(ctx context.Context, host string) error {
 	_, err := q.db.ExecContext(ctx, forgetExceptions, host)
+	return err
+}
+
+const forgetFailing = `-- name: ForgetFailing :exec
+DELETE FROM delivery_failing WHERE host = ?1
+`
+
+func (q *Queries) ForgetFailing(ctx context.Context, host string) error {
+	_, err := q.db.ExecContext(ctx, forgetFailing, host)
 	return err
 }
 
@@ -584,23 +690,19 @@ func (q *Queries) GroupPositions(ctx context.Context, arg GroupPositionsParams) 
 }
 
 const health = `-- name: Health :many
-SELECT host, failures, reason, stuck_partition, stuck_position, stuck_tries, others_through,
+SELECT host, failures, reason,
   CAST(coalesce((julianday(next_try_at) - julianday('now')) * 86400.0, 0) AS REAL) AS wait
-FROM delivery_receivers WHERE failures > 0 OR stuck_tries > 0
+FROM delivery_receivers WHERE failures > 0
 `
 
 type HealthRow struct {
-	Host           string
-	Failures       int64
-	Reason         string
-	StuckPartition int64
-	StuckPosition  int64
-	StuckTries     int64
-	OthersThrough  int64
-	Wait           float64
+	Host     string
+	Failures int64
+	Reason   string
+	Wait     float64
 }
 
-// The participants that are not well, or that have a record that failed.
+// The participants that are not well.
 func (q *Queries) Health(ctx context.Context) ([]HealthRow, error) {
 	rows, err := q.db.QueryContext(ctx, health)
 	if err != nil {
@@ -614,10 +716,6 @@ func (q *Queries) Health(ctx context.Context) ([]HealthRow, error) {
 			&i.Host,
 			&i.Failures,
 			&i.Reason,
-			&i.StuckPartition,
-			&i.StuckPosition,
-			&i.StuckTries,
-			&i.OthersThrough,
 			&i.Wait,
 		); err != nil {
 			return nil, err
@@ -760,45 +858,28 @@ func (q *Queries) LiveLeases(ctx context.Context, width int64) ([]LiveLeasesRow,
 }
 
 const markUnwell = `-- name: MarkUnwell :one
-INSERT INTO delivery_receivers (host, failures, reason, stuck_partition, stuck_position, stuck_tries, last_failed_at, last_failure)
-VALUES (?1, 1, ?2, ?3, ?4, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2)
+INSERT INTO delivery_receivers (host, failures, reason, last_failed_at, last_failure)
+VALUES (?1, 1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2)
 ON CONFLICT (host) DO UPDATE SET
   failures = CASE WHEN delivery_receivers.failures > 0 AND delivery_receivers.next_try_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     THEN delivery_receivers.failures ELSE delivery_receivers.failures + 1 END,
   reason = excluded.reason,
-  stuck_tries = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
-    AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.stuck_tries + 1 ELSE 1 END,
-  others_through = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
-    AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.others_through ELSE 0 END,
-  stuck_partition = excluded.stuck_partition, stuck_position = excluded.stuck_position,
   probing_until = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
   last_failed_at = excluded.last_failed_at, last_failure = excluded.last_failure
-RETURNING failures, stuck_tries
+RETURNING failures
 `
 
 type MarkUnwellParams struct {
-	Host           string
-	Reason         string
-	StuckPartition int64
-	StuckPosition  int64
-}
-
-type MarkUnwellRow struct {
-	Failures   int64
-	StuckTries int64
+	Host   string
+	Reason string
 }
 
 // Counts a failure, unless one was counted already and its next try has not come.
-func (q *Queries) MarkUnwell(ctx context.Context, arg MarkUnwellParams) (MarkUnwellRow, error) {
-	row := q.db.QueryRowContext(ctx, markUnwell,
-		arg.Host,
-		arg.Reason,
-		arg.StuckPartition,
-		arg.StuckPosition,
-	)
-	var i MarkUnwellRow
-	err := row.Scan(&i.Failures, &i.StuckTries)
-	return i, err
+func (q *Queries) MarkUnwell(ctx context.Context, arg MarkUnwellParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, markUnwell, arg.Host, arg.Reason)
+	var failures int64
+	err := row.Scan(&failures)
+	return failures, err
 }
 
 const otherWidthLeased = `-- name: OtherWidthLeased :one
@@ -810,6 +891,16 @@ func (q *Queries) OtherWidthLeased(ctx context.Context, width int64) (int64, err
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const othersThrough = `-- name: OthersThrough :exec
+UPDATE delivery_failing SET others_through = 1 WHERE host = ?1
+`
+
+// The participant is well again: if a record fails again after this, it is the record that fails.
+func (q *Queries) OthersThrough(ctx context.Context, host string) error {
+	_, err := q.db.ExecContext(ctx, othersThrough, host)
+	return err
 }
 
 const postponeReservation = `-- name: PostponeReservation :exec
@@ -832,6 +923,28 @@ func (q *Queries) PostponeReservation(ctx context.Context, arg PostponeReservati
 		arg.Partition,
 		arg.Position,
 		arg.Token,
+	)
+	return err
+}
+
+const putOffFailing = `-- name: PutOffFailing :exec
+UPDATE delivery_failing SET next_try_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(?1 AS TEXT) || ' seconds')
+WHERE host = ?2 AND partition = ?3 AND position = ?4
+`
+
+type PutOffFailingParams struct {
+	WaitSeconds string
+	Host        string
+	Partition   int64
+	Position    int64
+}
+
+func (q *Queries) PutOffFailing(ctx context.Context, arg PutOffFailingParams) error {
+	_, err := q.db.ExecContext(ctx, putOffFailing,
+		arg.WaitSeconds,
+		arg.Host,
+		arg.Partition,
+		arg.Position,
 	)
 	return err
 }
@@ -922,11 +1035,10 @@ func (q *Queries) RecentGivenUp(ctx context.Context, host string) ([]RecentGiven
 
 const recover = `-- name: Recover :exec
 UPDATE delivery_receivers SET failures = 0, next_try_at = NULL, probing_until = NULL, reason = '',
-  others_through = stuck_tries > 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE host = ?1
 `
 
-// Keeps the record that failed: if it fails again while others go through, it is the record that fails.
 func (q *Queries) Recover(ctx context.Context, host string) error {
 	_, err := q.db.ExecContext(ctx, recover, host)
 	return err

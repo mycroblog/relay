@@ -48,7 +48,7 @@ func (a *Admin) Status(ctx context.Context, host string, conditioned bool) (Stat
 		}
 		s.Behind += max(tail-at, 0)
 	}
-	if h, ok := ov.Health[host]; ok && (h.Failures > 0 || h.StuckTries > 0) {
+	if h, ok := ov.Health[host]; ok && (h.Failures > 0 || len(h.Failing) > 0) {
 		s.Health = &h
 	}
 	s.Report, err = a.Store.Report(ctx, host)

@@ -82,27 +82,52 @@ INSERT INTO delivery_exceptions (host, partition, position) VALUES (@host, @part
 DELETE FROM delivery_exceptions WHERE host = @host AND partition = @partition AND position <= @position;
 
 -- name: Health :many
--- The participants that are not well, or that have a record that failed.
-SELECT host, failures, reason, stuck_partition, stuck_position, stuck_tries, others_through,
+-- The participants that are not well.
+SELECT host, failures, reason,
   coalesce(EXTRACT(EPOCH FROM next_try_at - now()), 0)::float8 AS wait
-FROM delivery_receivers WHERE failures > 0 OR stuck_tries > 0;
+FROM delivery_receivers WHERE failures > 0;
+
+-- name: Failing :many
+SELECT host, partition, position, tries, others_through,
+  coalesce(EXTRACT(EPOCH FROM next_try_at - now()), 0)::float8 AS wait
+FROM delivery_failing;
+
+-- name: CountFailing :exec
+INSERT INTO delivery_failing (host, partition, position) VALUES (@host, @partition, @position)
+ON CONFLICT (host, partition, position) DO UPDATE SET tries = delivery_failing.tries + 1;
+
+-- name: CountFailingAlone :one
+-- The record failed while others went through.
+INSERT INTO delivery_failing (host, partition, position, others_through) VALUES (@host, @partition, @position, true)
+ON CONFLICT (host, partition, position) DO UPDATE SET tries = delivery_failing.tries + 1, others_through = excluded.others_through
+RETURNING tries;
+
+-- name: PutOffFailing :exec
+UPDATE delivery_failing SET next_try_at = now() + make_interval(secs => @wait_seconds::float8)
+WHERE host = @host AND partition = @partition AND position = @position;
+
+-- name: OthersThrough :exec
+-- The participant is well again: if a record fails again after this, it is the record that fails.
+UPDATE delivery_failing SET others_through = true WHERE host = @host;
+
+-- name: DropFailing :exec
+-- Drops the failing records of a partition up to a position.
+DELETE FROM delivery_failing WHERE host = @host AND partition = @partition AND position <= @position;
+
+-- name: ForgetFailing :exec
+DELETE FROM delivery_failing WHERE host = @host;
 
 -- name: MarkUnwell :one
 -- Counts a failure, unless one was counted already and its next try has not come.
-INSERT INTO delivery_receivers (host, failures, reason, stuck_partition, stuck_position, stuck_tries, last_failed_at, last_failure)
-VALUES (@host, 1, @reason, @stuck_partition, @stuck_position, 1, now(), @reason)
+INSERT INTO delivery_receivers (host, failures, reason, last_failed_at, last_failure)
+VALUES (@host, 1, @reason, now(), @reason)
 ON CONFLICT (host) DO UPDATE SET
   failures = CASE WHEN delivery_receivers.failures > 0 AND delivery_receivers.next_try_at > now()
     THEN delivery_receivers.failures ELSE delivery_receivers.failures + 1 END,
   reason = excluded.reason,
-  stuck_tries = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
-    AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.stuck_tries + 1 ELSE 1 END,
-  others_through = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
-    AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.others_through ELSE false END,
-  stuck_partition = excluded.stuck_partition, stuck_position = excluded.stuck_position,
   probing_until = NULL, updated_at = now(),
   last_failed_at = excluded.last_failed_at, last_failure = excluded.last_failure
-RETURNING failures, stuck_tries;
+RETURNING failures;
 
 -- name: SetNextTry :one
 UPDATE delivery_receivers
@@ -116,14 +141,14 @@ WHERE host = @host AND failures > 0 AND next_try_at <= now() AND (probing_until 
 RETURNING host;
 
 -- name: Recover :exec
--- Keeps the record that failed: if it fails again while others go through, it is the record that fails.
 UPDATE delivery_receivers SET failures = 0, next_try_at = NULL, probing_until = NULL, reason = '',
-  others_through = stuck_tries > 0, updated_at = now()
+  updated_at = now()
 WHERE host = @host;
 
 -- name: Took :exec
--- The participant took a record: for the operator, not for the delivery.
-INSERT INTO delivery_receivers (host, last_taken_at) VALUES (@host, now())
+-- The participants took a record: for the operator, not for the delivery. In one order, so that two processes do not
+-- wait for each other.
+INSERT INTO delivery_receivers (host, last_taken_at) SELECT DISTINCT host, now() FROM unnest(@hosts::text[]) AS host ORDER BY host
 ON CONFLICT (host) DO UPDATE SET last_taken_at = excluded.last_taken_at;
 
 -- name: LastTries :many

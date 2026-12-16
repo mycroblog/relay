@@ -48,7 +48,7 @@ const (
 )
 
 // The largest activity taken, and the longest id in it: what a database's index and a broker's message hold. A longer
-// id is refused for good, not asked for again (ADR-0011 §4). Provisional until phase 9.
+// id is refused for good, not asked for again (ADR-0011 §4).
 const (
 	MaxActivity = 1 << 20
 	MaxURI      = 2048

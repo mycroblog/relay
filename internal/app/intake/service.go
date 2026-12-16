@@ -21,7 +21,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
-// The times of the intake. Provisional until phase 9 (project/plan/implementation.md).
+// The times of the intake.
 const (
 	// Hold is how long a claim holds an activity: longer than taking it lasts, short enough that the sender's
 	// next try finds it free when the process that held it stopped (behavior.md §3).

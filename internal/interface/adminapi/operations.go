@@ -612,8 +612,8 @@ func (a *API) GetParticipant(w http.ResponseWriter, r *http.Request, host Host) 
 			Reason     string     `json:"reason"`
 			StuckTries *int       `json:"stuck_tries,omitempty"`
 		}{Failures: h.Failures, NextTry: optTime(h.NextTry), Reason: h.Reason}
-		if h.StuckTries > 0 {
-			d.Status.Health.StuckTries = ptr(h.StuckTries)
+		if n := h.Tries(); n > 0 {
+			d.Status.Health.StuckTries = ptr(n)
 		}
 	}
 	d.Status.LastTaken, d.Status.LastFailed, d.Status.LastFailure = optTime(st.Report.Taken), optTime(st.Report.Failed), opt(st.Report.Failure)

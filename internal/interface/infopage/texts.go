@@ -89,6 +89,8 @@ var texts = map[string]*text{
 			{"GoToSocial → all", "Edits by announcing a Create", "GoToSocial answers 404 for the URI of a Create"},
 			{"Unlisted posts → my", "The posts", "my drops what comes from a relay and is not public"},
 			{"All → all", "Pinned posts", "No software records a forwarded Add"},
+			{"All → all", "Moves of accounts", "Mastodon does not sign them, and the others do not send them to relays; the servers of the followers get them directly"},
+			{"All → my", "The undoing of a boost", "my asks the server it came from for it, and no software serves it"},
 		},
 	},
 	"ja": {
@@ -129,6 +131,8 @@ var texts = map[string]*text{
 			{"GoToSocial → すべて", "Create の Announce による編集", "GoToSocial は Create の URI に 404 を返す"},
 			{"未収載の投稿 → my", "投稿", "my は、リレーから届いた公開でない投稿を捨てる"},
 			{"すべて → すべて", "ピン留め", "転送された Add を記録する実装がない"},
+			{"すべて → すべて", "引っ越し", "Mastodon は署名を付けず、ほかの実装はリレーに送らない。フォロワーのいるサーバーには、元のサーバーが直接送る"},
+			{"すべて → my", "ブーストの取り消し", "my は元のサーバーに取り消しを確かめに行くが、それを返す実装がない"},
 		},
 	},
 }

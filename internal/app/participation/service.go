@@ -16,7 +16,7 @@ import (
 )
 
 // ResponseDelay is how long a response waits before it is sent: a server may keep its Follow only after the
-// relay's answer to it (seen in the interoperability tests). Provisional until phase 9.
+// relay's answer to it (seen in the interoperability tests).
 const ResponseDelay = time.Second
 
 // Fetcher gets ActivityPub documents.

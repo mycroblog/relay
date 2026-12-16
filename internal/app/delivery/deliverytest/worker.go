@@ -19,6 +19,7 @@ import (
 	"github.com/mycroblog/relay/internal/app/attribute"
 	app "github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/app/outbound"
+	"github.com/mycroblog/relay/internal/app/wake"
 	"github.com/mycroblog/relay/internal/domain/delivery"
 	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
@@ -27,7 +28,7 @@ import (
 // Worker checks the delivery on a real store and log, on a new database for each part.
 func Worker(t *testing.T, open func(t *testing.T) Env) {
 	for name, f := range map[string]func(*testing.T, *bench){
-		"order": order, "not well": notWell, "refused": refused, "pause": autoPause, "stuck": stuck,
+		"order": order, "not well": notWell, "refused": refused, "pause": autoPause, "stuck": stuck, "flaky": flaky, "failing together": failingTogether, "failing in front": failingInFront, "stuck in many leases": stuckMany, "hanging": hanging, "empty groups": empty, "failing alone": failingAlone,
 		"reservation": reservation, "paused": paused, "retention": retention, "since": since,
 		"conditions": conditions, "edits": edits, "relay condition": relayConditioned, "unknown": unknown, "moves": moves,
 	} {
@@ -325,9 +326,14 @@ func order(t *testing.T, b *bench) {
 		t.Fatal(err)
 	}
 	tails, _ := b.env.Log.Tails(t.Context())
+	ts, _ := b.worker.Targets(t.Context())
 	for g := range delivery.AllGroups {
+		lag := int64(0)
+		if len(ts.Serving(g)) == 0 {
+			lag = app.EmptyLag // follows now and then
+		}
 		for p, tail := range tails {
-			if ov.Positions[[2]int{g, p}] != tail {
+			if ov.Positions[[2]int{g, p}]+lag < tail {
 				t.Fatalf("group %d at %d in %d, the tail is %d", g, ov.Positions[[2]int{g, p}], p, tail)
 			}
 		}
@@ -392,6 +398,122 @@ func notWell(t *testing.T, b *bench) {
 	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Detached) != 0 || ov.Health["x.example"].Failures != 0 {
 		t.Fatalf("%+v %v", ov, err)
 	}
+}
+
+// empty: the groups without members follow the log too, some way behind, so that it can be trimmed.
+func empty(t *testing.T, b *bench) {
+	b.join("x.example", misskey)
+	for n := range app.EmptyLag + 10 {
+		b.post(t, kernel.Create, "s.example", "u0", n)
+	}
+	b.run(t)
+	floors, err := b.env.Store.Floors(t.Context(), delivery.AllGroups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(floors) == 0 || len(b.received("x.example")) != app.EmptyLag+10 {
+		t.Fatalf("%v, %d came", floors, len(b.received("x.example")))
+	}
+}
+
+// silent is a bell that never rings: the worker looks by itself.
+type silent struct{}
+
+func (silent) Wake(wake.Topic)                                  {}
+func (silent) Woken(wake.Topic) <-chan struct{}                 { return nil }
+func (silent) Tell(wake.Topic)                                  {}
+func (silent) Told(wake.Topic, <-chan struct{}) <-chan struct{} { return nil }
+
+// hanging: a participant that answers nothing holds up neither the others of its group nor those that are out of it.
+func hanging(t *testing.T, b *bench) {
+	group := delivery.GroupOf("x.example", false)
+	others := []string{}
+	for n := 0; len(others) < 2; n++ {
+		if host := fmt.Sprintf("o%d.example", n); delivery.GroupOf(host, false) == group {
+			others = append(others, host)
+		}
+	}
+	for _, host := range append([]string{"x.example"}, others...) {
+		b.join(host, misskey)
+	}
+	release := make(chan struct{})
+	b.answer("x.example", func(map[string]any) (int, http.Header) { <-release; return http.StatusAccepted, nil })
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		b.worker.Run(t.Context(), stop, silent{})
+	}()
+	want := map[string][]string{}
+	for n := range 3 {
+		for a := range 4 {
+			author := fmt.Sprintf("u%d", a)
+			want[author] = append(want[author], b.post(t, kernel.Create, "s.example", author, 10*n+a))
+		}
+		end := time.Now().Add(15 * time.Second)
+		for _, host := range others {
+			for len(b.received(host)) < 4*(n+1) {
+				if time.Now().After(end) {
+					t.Errorf("%s has %d of %d", host, len(b.received(host)), 4*(n+1))
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+	}
+	if len(b.received("x.example")) != 0 {
+		t.Error("it answered")
+	}
+	close(release)
+	close(stop)
+	<-done
+	b.run(t)
+	for _, host := range append([]string{"x.example"}, others...) {
+		inOrder(t, b.received(host), want["u0"], want["u1"], want["u2"], want["u3"])
+	}
+	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Detached) != 0 {
+		t.Fatalf("%+v %v", ov.Detached, err)
+	}
+}
+
+// failingAlone: a record that fails while others go through holds up its author's only, and the participant is well.
+func failingAlone(t *testing.T, b *bench) {
+	// One lease has every partition, so that the others are there to tell.
+	if err := b.env.Store.SetWidth(t.Context(), kernel.Partitions); err != nil {
+		t.Fatal(err)
+	}
+	b.join("x.example", misskey)
+	var bad atomic.Value
+	bad.Store("")
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if idOf(doc) == bad.Load() {
+			return http.StatusInternalServerError, nil
+		}
+		time.Sleep(20 * time.Millisecond) // ends after the one that fails
+		return http.StatusAccepted, nil
+	})
+	want := map[string][]string{}
+	for a := range 8 {
+		author := fmt.Sprintf("u%d", a)
+		want[author] = append(want[author], b.post(t, kernel.Create, "s.example", author, a))
+	}
+	bad.Store(want["u0"][0])
+	b.run(t)
+	if got := b.received("x.example"); len(got) != 7 {
+		t.Fatalf("%d came", len(got))
+	}
+	if ov, err := b.env.Store.Overview(t.Context()); err != nil || ov.Health["x.example"].Failures != 0 || len(ov.Health["x.example"].Failing) != 1 {
+		t.Fatalf("%+v %v", ov.Health, err)
+	}
+	bad.Store("") // it passes after all: nothing is lost
+	for range 3 {
+		b.env.Rewind(t, time.Hour)
+		b.run(t)
+	}
+	var all [][]string
+	for _, w := range want {
+		all = append(all, w)
+	}
+	inOrder(t, b.received("x.example"), all...)
 }
 
 // refused: a record refused for good is given up, counted with the answer, and the next goes.
@@ -480,6 +602,152 @@ func stuck(t *testing.T, b *bench) {
 	}
 	if ov, _ := b.env.Store.Overview(t.Context()); len(ov.Detached) != 0 || ov.Health["x.example"].Failures != 0 {
 		t.Fatalf("%+v", ov)
+	}
+}
+
+// flaky: what fails by chance, as at a receiver of which a part is away, is not given up as soon as what always fails.
+func flaky(t *testing.T, b *bench) {
+	b.join("x.example", misskey)
+	late := b.post(t, kernel.Create, "s.example", "u0", 1)
+	var good []string
+	tries := 0
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if idOf(doc) == late {
+			if tries++; tries < delivery.AwayAfter {
+				return http.StatusServiceUnavailable, nil
+			}
+		}
+		return http.StatusAccepted, nil
+	})
+	for n := 2; tries < delivery.AwayAfter && n < 10*delivery.AwayAfter; n++ {
+		good = append(good, b.post(t, kernel.Create, "s.example", "u1", n))
+		b.run(t)
+		b.env.Rewind(t, 3*time.Hour)
+	}
+	b.run(t)
+	inOrder(t, b.received("x.example"), []string{late}, good)
+	if rep, err := b.env.Store.Report(t.Context(), "x.example"); err != nil || len(rep.Counts) != 0 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+}
+
+// failingTogether: records of many authors that fail with nothing beside them make the participant not well, and all of
+// them are known for it: the next try is with another author's, so that it is well again after the first wait.
+func failingTogether(t *testing.T, b *bench) {
+	if err := b.env.Store.SetWidth(t.Context(), kernel.Partitions); err != nil {
+		t.Fatal(err)
+	}
+	b.join("x.example", misskey)
+	bad := map[string]bool{}
+	const many = delivery.UnwellAfter // after so many no more is tried
+	for n := range many {
+		bad[b.post(t, kernel.Create, "s.example", fmt.Sprintf("bad%d", n), n)] = true
+	}
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if bad[idOf(doc)] {
+			return http.StatusInternalServerError, nil
+		}
+		return http.StatusAccepted, nil
+	})
+	b.run(t)
+	ov, err := b.env.Store.Overview(t.Context())
+	if h := ov.Health["x.example"]; err != nil || h.Failures != 1 || len(h.Failing) != many {
+		t.Fatalf("%+v %v", h, err)
+	}
+	good := b.post(t, kernel.Create, "s.example", "good", many)
+	b.env.Rewind(t, delivery.MinBackoff+time.Second)
+	b.run(t)
+	inOrder(t, b.received("x.example"), []string{good})
+	if ov, err = b.env.Store.Overview(t.Context()); err != nil || ov.Health["x.example"].Failures != 0 {
+		t.Fatalf("%+v %v", ov.Health, err)
+	}
+}
+
+// failingInFront: an author whose record fails fills what is read of a partition. Another author's further on tells that
+// the participant is well, and from then on the failures of the first count for its record only.
+func failingInFront(t *testing.T, b *bench) {
+	if err := b.env.Store.SetWidth(t.Context(), kernel.Partitions); err != nil {
+		t.Fatal(err)
+	}
+	b.join("x.example", misskey)
+	actor := func(a string) int { return kernel.PartitionOf("https://s.example/users/" + a) }
+	other := ""
+	for n := 0; other == ""; n++ {
+		if a := fmt.Sprintf("other%d", n); actor(a) == actor("bad") {
+			other = a
+		}
+	}
+	const behind = 100
+	bad := b.post(t, kernel.Create, "s.example", "bad", 0)
+	var rest []string
+	for n := range behind {
+		rest = append(rest, b.post(t, kernel.Create, "s.example", "bad", n+1))
+	}
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if idOf(doc) == bad {
+			return http.StatusInternalServerError, nil
+		}
+		return http.StatusAccepted, nil
+	})
+	b.run(t)
+	good := b.post(t, kernel.Create, "s.example", other, behind+1)
+	b.env.Rewind(t, delivery.MinBackoff+time.Second)
+	b.run(t)
+	inOrder(t, b.received("x.example"), []string{good})
+	for range 2 * delivery.StuckAfter {
+		if rep, err := b.env.Store.Report(t.Context(), "x.example"); err != nil {
+			t.Fatal(err)
+		} else if rep.Counts[app.Stuck] > 0 {
+			break
+		}
+		if ov, err := b.env.Store.Overview(t.Context()); err != nil || ov.Health["x.example"].Failures > 1 {
+			t.Fatalf("%+v %v", ov.Health, err)
+		}
+		b.env.Rewind(t, time.Hour)
+		b.run(t)
+	}
+	b.env.Rewind(t, time.Hour)
+	b.run(t)
+	inOrder(t, b.received("x.example"), rest, []string{good})
+	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Detached) != 0 || ov.Health["x.example"].Failures != 0 {
+		t.Fatalf("%+v %v", ov, err)
+	}
+}
+
+// stuckMany: records that keep failing in many leases are each given up, though the leases try them in turns.
+func stuckMany(t *testing.T, b *bench) {
+	b.join("x.example", misskey)
+	bad := map[string]bool{}
+	var good [][]string
+	for n := range 12 {
+		bad[b.post(t, kernel.Create, "s.example", fmt.Sprintf("bad%d", n), 2*n)] = true
+		good = append(good, []string{b.post(t, kernel.Create, "s.example", fmt.Sprintf("good%d", n), 2*n+1)})
+	}
+	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
+		if bad[idOf(doc)] {
+			return http.StatusInternalServerError, nil
+		}
+		return http.StatusAccepted, nil
+	})
+	b.run(t)
+	var rep app.Report
+	for n := range 12 * 2 * delivery.StuckAfter {
+		// What tells the records' problem from the participant's: others go on going through.
+		good[n%12] = append(good[n%12], b.post(t, kernel.Create, "s.example", fmt.Sprintf("good%d", n%12), 100+n))
+		if rep, _ = b.env.Store.Report(t.Context(), "x.example"); rep.Counts[app.Stuck] == 12 {
+			break
+		}
+		b.env.Rewind(t, 3*time.Hour)
+		b.run(t)
+	}
+	if rep.Counts[app.Stuck] != 12 {
+		t.Fatalf("%+v", rep.Counts)
+	}
+	b.env.Rewind(t, 3*time.Hour)
+	b.run(t)
+	inOrder(t, b.received("x.example"), good...)
+	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Health["x.example"].Failing) != 0 || len(ov.Detached["x.example"]) != 0 {
+		t.Fatalf("%+v %+v %v", ov.Health, ov.Detached, err)
 	}
 }
 

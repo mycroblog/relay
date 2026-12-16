@@ -45,8 +45,7 @@ type Permit func(ctx context.Context, keyID string) error
 // ErrUnknownKey means that the relay does not have the key and may not fetch it.
 var ErrUnknownKey = errors.New("the key is not known")
 
-// RefetchAfter is how long a key is trusted before a failed verification fetches it again. Provisional until
-// phase 9 (project/plan/implementation.md).
+// RefetchAfter is how long a key is trusted before a failed verification fetches it again.
 const RefetchAfter = time.Minute
 
 // Keys finds the keys of other servers.

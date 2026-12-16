@@ -20,7 +20,7 @@ import (
 // An inlet is a broker that takes the records in place of the log, so that a burst does not reach the database
 // (ADR-0002 §6). The intake appends to the broker, and the Ingester moves what the broker holds to the log.
 
-// The ends of what an inlet keeps in the database. Provisional until phase 9.
+// The ends of what an inlet keeps in the database.
 const (
 	// InletRetention is how long the broker holds a record that nobody takes from it.
 	InletRetention = 14 * 24 * time.Hour

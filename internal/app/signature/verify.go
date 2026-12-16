@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/signature"
@@ -31,10 +32,10 @@ func (k *Keys) VerifyRequest(ctx context.Context, r signature.Request, permit Pe
 	if err != nil {
 		return Verified{}, err
 	}
-	err = verifyWith(key, sig.Verify)
+	err = verifyWith(ctx, key, sig.Verify)
 	if errors.Is(err, signature.ErrMismatch) {
 		if fresh, changed, ferr := k.Refetch(ctx, key); ferr == nil && changed {
-			key, err = fresh, verifyWith(fresh, sig.Verify)
+			key, err = fresh, verifyWith(ctx, fresh, sig.Verify)
 		}
 	}
 	if err != nil {
@@ -43,11 +44,12 @@ func (k *Keys) VerifyRequest(ctx context.Context, r signature.Request, permit Pe
 	return Verified{KeyID: key.ID, Owner: key.Owner, Scheme: sig.Scheme}, nil
 }
 
-func verifyWith(k StoredKey, verify func(crypto.PublicKey) error) error {
+func verifyWith(ctx context.Context, k StoredKey, verify func(crypto.PublicKey) error) error {
 	pub, err := k.Parse()
 	if err != nil {
 		return err
 	}
+	defer verified(ctx, "http", time.Now())
 	return verify(pub)
 }
 
@@ -76,11 +78,13 @@ func (k *Keys) VerifyAuthor(ctx context.Context, activity []byte, permit Permit)
 	out := Author{LD: signature.Absent, Proof: signature.Absent}
 	if s := signature.LDSignatureOf(activity); s != nil {
 		out.LD = k.verifyAuthor(ctx, s.Creator, actor, permit, func(pub crypto.PublicKey) (signature.Verdict, error) {
+			defer verified(ctx, "ld", time.Now())
 			return signature.VerifyLD(activity, pub, k.Now(), signature.DefaultLimits)
 		})
 	}
 	if p := signature.ProofOf(activity); p != nil {
 		out.Proof = k.verifyAuthor(ctx, p.VerificationMethod, actor, permit, func(pub crypto.PublicKey) (signature.Verdict, error) {
+			defer verified(ctx, "proof", time.Now())
 			return signature.VerifyProof(activity, pub, k.Now(), signature.DefaultLimits.Bytes)
 		})
 	}

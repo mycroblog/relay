@@ -10,7 +10,7 @@ import (
 )
 
 // AttributeWait is how long a group with a condition waits for the attributes of a post to be filled: past it,
-// they are unknown (ADR-0008 §4). Provisional until phase 9.
+// they are unknown (ADR-0008 §4).
 const AttributeWait = time.Minute
 
 // Filtered tells whether a condition applies to a kind of record (ADR-0008 §2): new posts, boosts and edits, and

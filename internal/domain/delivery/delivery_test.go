@@ -79,6 +79,9 @@ func TestChoose(t *testing.T) {
 		{"Mastodon's edit to my", rec(kernel.Update, ld), my, mastodon, delivery.Choice{Form: delivery.AsOriginal, Delayed: true}},
 		{"Mastodon's edit to GoToSocial", edit, gotosocial, mastodon, delivery.Choice{Form: delivery.AsOriginal, Delayed: true}},
 		{"Misskey's edit to my", edit, my, misskey, delivery.Choice{Form: delivery.AsOriginal}},
+		{"Mastodon's profile to my", rec(kernel.ActorUpdate, ld), my, mastodon, delivery.Choice{Form: delivery.AsOriginal, Delayed: true}},
+		{"Misskey's profile to my", rec(kernel.ActorUpdate, ld), my, misskey, delivery.Choice{Form: delivery.AsOriginal}},
+		{"a deletion of the author to my", rec(kernel.ActorDelete, ld), my, mastodon, delivery.Choice{Form: delivery.AsOriginal}},
 		// 5, 6.
 		{"delete to Misskey", rec(kernel.Delete, unsigned), misskey, gotosocial, delivery.Choice{Form: delivery.AsOriginal}},
 		{"delete to Akkoma", rec(kernel.Delete, ld), akkoma, mastodon, delivery.Choice{}},

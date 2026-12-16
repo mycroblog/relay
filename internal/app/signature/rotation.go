@@ -18,7 +18,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/signature"
 )
 
-// The pace of a change of the relay's key. Provisional until phase 9.
+// The pace of a change of the relay's key.
 const (
 	// SwitchAfter is how long after the Update reached a participant the relay signs for it with the new key:
 	// Misskey takes an activity with 202 and works on it after (ADR-0005 §5).

@@ -24,7 +24,7 @@ func Store(t *testing.T, s app.Store) {
 	t.Run("servers", func(t *testing.T) { servers(t, s) })
 }
 
-const short = 300 * time.Millisecond
+const short = 600 * time.Millisecond
 
 func invite(t *testing.T, s app.Store, ttl time.Duration) []byte {
 	t.Helper()

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The sweeping of what the intake no longer needs (ADR-0003 §8). Provisional until phase 9.
+// The sweeping of what the intake no longer needs (ADR-0003 §8).
 const (
 	SweepEvery = time.Minute
 	SweepBatch = 1000

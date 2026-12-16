@@ -53,6 +53,18 @@ CREATE TABLE delivery_exceptions (
   PRIMARY KEY (host, partition, position)
 );
 
+-- The records that a participant failed on as if it was not well (ADR-0004 §5): each is counted on its own, for the
+-- leases try different ones. Gone once the participant's position is past it.
+CREATE TABLE delivery_failing (
+  host text NOT NULL,
+  partition integer NOT NULL,
+  position bigint NOT NULL,
+  tries integer NOT NULL DEFAULT 1,
+  others_through boolean NOT NULL DEFAULT false, -- others went through since it first failed
+  next_try_at timestamptz, -- when others go through: when to try it again
+  PRIMARY KEY (host, partition, position)
+);
+
 -- How the participants fare, shared by every partition (ADR-0004 §4, §5). A row for those that failed of late.
 CREATE TABLE delivery_receivers (
   host text PRIMARY KEY,
@@ -60,10 +72,6 @@ CREATE TABLE delivery_receivers (
   next_try_at timestamptz,                -- while not well: when to try again
   probing_until timestamptz,              -- a process is trying it
   reason text NOT NULL DEFAULT '',        -- of the last failure
-  stuck_partition integer NOT NULL DEFAULT -1, -- the record that failed the last tries
-  stuck_position bigint NOT NULL DEFAULT 0,
-  stuck_tries integer NOT NULL DEFAULT 0,
-  others_through boolean NOT NULL DEFAULT false, -- others went through since that record first failed
   refusals integer NOT NULL DEFAULT 0,    -- new posts refused in a row
   last_taken_at timestamptz,              -- when it last took a record, to the minute; for the operator
   last_failed_at timestamptz,             -- when it was last not well, and why; kept after it recovers

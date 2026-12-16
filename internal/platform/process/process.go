@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/mycroblog/relay/internal/adapter/googletoken"
-	"github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/app/wake"
 	"github.com/mycroblog/relay/internal/interface/push"
@@ -124,9 +123,7 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 				m.directory.Drop()
 			}
 		})
-		for range delivery.Rounds {
-			deliverers.Go(func() { m.worker.Run(work, stopDelivery, m.bell) })
-		}
+		deliverers.Go(func() { m.worker.Run(work, stopDelivery, m.bell) })
 		deliverers.Go(func() { m.reserver.Run(work, stopDelivery) })
 	}
 	if cfg.Has(config.RoleIntake) && !pushed {

@@ -25,6 +25,8 @@ type Env struct {
 	Attributes attribute.Store
 	// Rewind moves back by d every time the delivery waits for: next tries, probes and reservations.
 	Rewind func(t *testing.T, d time.Duration)
+	// Width is the width of a new database.
+	Width int
 }
 
 // Store checks a store, on a new database for each part.
@@ -35,14 +37,20 @@ func Store(t *testing.T, open func(t *testing.T) Env) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f(t, open(t))
+			e := open(t)
+			if name != "width" {
+				if err := e.Store.SetWidth(t.Context(), app.DefaultWidth); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f(t, e)
 		})
 	}
 }
 
 func width(t *testing.T, e Env) {
 	ctx := t.Context()
-	if w, err := e.Store.Width(ctx); err != nil || w != app.DefaultWidth {
+	if w, err := e.Store.Width(ctx); err != nil || w != e.Width {
 		t.Fatal(w, err)
 	}
 	for _, w := range []int{0, kernel.Partitions + 1} {
@@ -56,7 +64,7 @@ func width(t *testing.T, e Env) {
 	if w, err := e.Store.Width(ctx); err != nil || w != 4 {
 		t.Fatal(w, err)
 	}
-	kerneltest.Changes(t, app.Module, e.Store.Changes, kerneltest.Want{Action: "width.set", Target: "width", Before: app.DefaultWidth, After: 4})
+	kerneltest.Changes(t, app.Module, e.Store.Changes, kerneltest.Want{Action: "width.set", Target: "width", Before: e.Width, After: 4})
 }
 
 func acquire(t *testing.T, s app.Store, group, rng int, hold time.Duration) (app.Lease, bool) {
@@ -222,17 +230,17 @@ func health(t *testing.T, e Env) {
 	if rep, err := s.Report(ctx, "a.example"); err != nil || !rep.Taken.IsZero() || !rep.Failed.IsZero() || rep.Failure != "" {
 		t.Fatalf("before any try: %+v %v", rep, err)
 	}
-	h, err := s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 503", Stuck: stuck})
-	if err != nil || h.Failures != 1 || h.StuckTries != 1 || h.NextTry.Before(before.Add(delivery.MinBackoff-time.Second)) {
+	h, err := s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 503", Records: []app.Ref{stuck}})
+	if err != nil || h.Failures != 1 || h.NextTry.Before(before.Add(delivery.MinBackoff-time.Second)) {
 		t.Fatalf("%+v %v", h, err)
 	}
 	// While its next try has not come, more failures count once.
-	if h, err = s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 503", Stuck: stuck}); err != nil || h.Failures != 1 || h.StuckTries != 2 {
+	if h, err = s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 503", Records: []app.Ref{stuck}}); err != nil || h.Failures != 1 {
 		t.Fatalf("%+v %v", h, err)
 	}
 	// It asked to be left alone for longer.
 	if h, err = s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 429", RetryAfter: time.Hour}); err != nil ||
-		h.StuckTries != 1 || h.NextTry.Before(before.Add(59*time.Minute)) {
+		h.NextTry.Before(before.Add(59*time.Minute)) {
 		t.Fatalf("%+v %v", h, err)
 	}
 	if ok, err := s.Probe(ctx, "a.example", time.Minute); err != nil || ok {
@@ -251,7 +259,7 @@ func health(t *testing.T, e Env) {
 		t.Fatal("probed twice", ok, err)
 	}
 	// A failed probe counts, and waits longer.
-	if h, err = s.Unwell(ctx, "a.example", app.Unwell{Reason: "timeout", Stuck: stuck}); err != nil || h.Failures != 2 || h.OthersThrough ||
+	if h, err = s.Unwell(ctx, "a.example", app.Unwell{Reason: "timeout", Records: []app.Ref{stuck}}); err != nil || h.Failures != 2 ||
 		h.NextTry.Before(time.Now().Add(2*delivery.MinBackoff-time.Second)) {
 		t.Fatalf("%+v %v", h, err)
 	}
@@ -259,19 +267,46 @@ func health(t *testing.T, e Env) {
 		t.Fatal(err)
 	}
 	// The operator sees the last success and failure, the failure after it recovered too.
-	if err := s.Took(ctx, "a.example"); err != nil {
+	if err := s.Took(ctx, []string{"b.example", "a.example", "b.example"}); err != nil {
 		t.Fatal(err)
 	}
 	if rep, err := s.Report(ctx, "a.example"); err != nil || time.Since(rep.Taken).Abs() > time.Minute || time.Since(rep.Failed) > 3*time.Hour ||
 		rep.Failed.IsZero() || rep.Failure != "timeout" {
 		t.Fatalf("%+v %v", rep, err)
 	}
-	// Well again; the record that failed is kept, to tell whether it fails while others go through.
-	if ov, err := s.Overview(ctx); err != nil || ov.Health["a.example"].Failures != 0 || ov.Health["a.example"].Stuck != stuck ||
-		ov.Health["a.example"].StuckTries != 1 || !ov.Health["a.example"].OthersThrough {
+	// Well again; the records that failed are kept, each with its own count, to tell whether they fail while others
+	// go through.
+	other := app.Ref{Partition: 3, Position: 12}
+	if _, err := s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 500", Records: []app.Ref{other}}); err != nil {
+		t.Fatal(err)
+	}
+	ov, err = s.Overview(ctx)
+	if f := ov.Health["a.example"].Failing; err != nil || len(f) != 2 || f[stuck].Tries != 3 || !f[stuck].OthersThrough ||
+		f[other].Tries != 1 || f[other].OthersThrough {
 		t.Fatalf("%+v %v", ov.Health, err)
 	}
+	if err := s.Recovered(ctx, "a.example"); err != nil {
+		t.Fatal(err)
+	}
 	l, _ := acquire(t, s, 0, 0, time.Minute)
+	// One that fails while others go through waits by itself: the participant is well.
+	alone := app.Ref{Partition: 4, Position: 2}
+	for range 2 {
+		if _, _, err := s.Commit(ctx, l, app.Progress{Failed: map[string][]app.Ref{"c.example": {alone}}}, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ov, err := s.Overview(ctx); err != nil || ov.Health["c.example"].Failures != 0 || ov.Health["c.example"].Failing[alone].Tries != 2 ||
+		!ov.Health["c.example"].Failing[alone].OthersThrough || time.Until(ov.Health["c.example"].Failing[alone].NextTry) < delivery.Backoff(2, 0)-5*time.Second {
+		t.Fatalf("%+v %v", ov.Health, err)
+	}
+	// Past the first of them.
+	if _, _, err := s.Commit(ctx, l, app.Progress{Detached: map[string]map[int]int64{"a.example": {3: 9}}}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if ov, err := s.Overview(ctx); err != nil || len(ov.Health["a.example"].Failing) != 1 || ov.Health["a.example"].Failing[other].Tries != 1 {
+		t.Fatalf("%+v %v", ov.Health, err)
+	}
 	if _, _, err := s.Commit(ctx, l, app.Progress{Unwell: map[string]app.Unwell{"b.example": {Reason: "status 502"}}}, time.Minute); err != nil {
 		t.Fatal(err)
 	}

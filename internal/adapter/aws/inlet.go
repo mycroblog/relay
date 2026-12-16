@@ -28,7 +28,7 @@ import (
 const (
 	// batch is the most messages that SQS takes or gives in one request.
 	batch = 10
-	// receivers is how many receive from the inlet at once in a process. Provisional until phase 9.
+	// receivers is how many receive from the inlet at once in a process.
 	receivers = 8
 	// The beginnings of a message: a record itself, or the id of one that is in the database.
 	whole, ref = "r:", "i:"

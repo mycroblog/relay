@@ -20,8 +20,12 @@ var ErrLost = errors.New("the lease was lost")
 // ErrWidth tells that a width of the leases is not one to use.
 var ErrWidth = errors.New("the width of the leases must be from 1 to the number of partitions")
 
-// DefaultWidth is how many partitions a lease covers until the operator says otherwise. Provisional until phase 9.
+// DefaultWidth is how many partitions a lease covers until the operator says otherwise.
 const DefaultWidth = 8
+
+// SingleWidth is the same for a database that one process uses: every lease costs writes, and there is nobody to share
+// them with.
+const SingleWidth = kernel.Partitions
 
 // Ref names a record in the log.
 type Ref struct {
@@ -69,19 +73,35 @@ type Health struct {
 	// NextTry is when it may be tried again, by the process's clock.
 	NextTry time.Time
 	Reason  string
-	// Stuck is the record that failed the last tries, and how many times (ADR-0004 §5). OthersThrough tells that
-	// the participant was well again since it first failed: other records went through.
-	Stuck         Ref
-	StuckTries    int
+	// Failing are the records that it failed on and has not got since (ADR-0004 §5).
+	Failing map[Ref]Fail
+}
+
+// Fail is how a record fails at a participant: how many times it did, and whether the participant was well again
+// since the first, so that other records went through.
+type Fail struct {
+	Tries         int
 	OthersThrough bool
+	// NextTry is when to try it again, by the process's clock, when others went through as it failed.
+	NextTry time.Time
+}
+
+// Tries is how often the record that failed the most did.
+func (h Health) Tries() int {
+	n := 0
+	for _, f := range h.Failing {
+		n = max(n, f.Tries)
+	}
+	return n
 }
 
 // Unwell is a failure that says the participant is not well.
 type Unwell struct {
 	Reason     string
+	Status     int // of the answer; 0 when there was none
 	RetryAfter time.Duration
-	// Stuck is the record that failed, when it was a probe.
-	Stuck Ref
+	// Records are the records that failed; none when it does not count against them.
+	Records []Ref
 }
 
 // GivenUp is a delivery given up (ADR-0004 §5).
@@ -141,6 +161,8 @@ type Progress struct {
 	GivenUp      []GivenUp
 	Tallies      map[string]Tally
 	Unwell       map[string]Unwell
+	// Failed are the records that failed as if the participant was not well, while others went through, by host.
+	Failed map[string][]Ref
 }
 
 // Join is a member that joined its group in some partitions, for the delivery that started then.
@@ -154,7 +176,7 @@ type Join struct {
 // Empty reports whether there is nothing to keep.
 func (p *Progress) Empty() bool {
 	return len(p.Joined) == 0 && len(p.Positions) == 0 && len(p.Detached) == 0 && len(p.Fallen) == 0 && len(p.Exceptions) == 0 && len(p.Rejoined) == 0 &&
-		len(p.Reservations) == 0 && len(p.GivenUp) == 0 && len(p.Tallies) == 0 && len(p.Unwell) == 0
+		len(p.Reservations) == 0 && len(p.GivenUp) == 0 && len(p.Tallies) == 0 && len(p.Unwell) == 0 && len(p.Failed) == 0
 }
 
 // Overview is what the workers look at to find a lease with something to do (ADR-0004 §6).
@@ -226,9 +248,9 @@ type Store interface {
 	// Recovered records that a participant took a record again.
 	Recovered(ctx context.Context, host string) error
 
-	// Took records that a participant took a record, for the operator. It is not part of the delivery: Recovered
+	// Took records that the participants took a record, for the operator. It is not part of the delivery: Recovered
 	// and the tallies are.
-	Took(ctx context.Context, host string) error
+	Took(ctx context.Context, hosts []string) error
 
 	// Due claims the reservations whose time has come, for hold, but those of participants that are not well
 	// before their next try.

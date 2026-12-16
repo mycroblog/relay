@@ -78,27 +78,52 @@ INSERT INTO delivery_exceptions (host, partition, position) VALUES (@host, @part
 DELETE FROM delivery_exceptions WHERE host = @host AND partition = @partition AND position <= @position;
 
 -- name: Health :many
--- The participants that are not well, or that have a record that failed.
-SELECT host, failures, reason, stuck_partition, stuck_position, stuck_tries, others_through,
+-- The participants that are not well.
+SELECT host, failures, reason,
   CAST(coalesce((julianday(next_try_at) - julianday('now')) * 86400.0, 0) AS REAL) AS wait
-FROM delivery_receivers WHERE failures > 0 OR stuck_tries > 0;
+FROM delivery_receivers WHERE failures > 0;
+
+-- name: Failing :many
+SELECT host, partition, position, tries, others_through,
+  CAST(coalesce((julianday(next_try_at) - julianday('now')) * 86400.0, 0) AS REAL) AS wait
+FROM delivery_failing;
+
+-- name: CountFailing :exec
+INSERT INTO delivery_failing (host, partition, position) VALUES (@host, @partition, @position)
+ON CONFLICT (host, partition, position) DO UPDATE SET tries = delivery_failing.tries + 1;
+
+-- name: CountFailingAlone :one
+-- The record failed while others went through.
+INSERT INTO delivery_failing (host, partition, position, others_through) VALUES (@host, @partition, @position, 1)
+ON CONFLICT (host, partition, position) DO UPDATE SET tries = delivery_failing.tries + 1, others_through = excluded.others_through
+RETURNING tries;
+
+-- name: PutOffFailing :exec
+UPDATE delivery_failing SET next_try_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', CAST(@wait_seconds AS TEXT) || ' seconds')
+WHERE host = @host AND partition = @partition AND position = @position;
+
+-- name: OthersThrough :exec
+-- The participant is well again: if a record fails again after this, it is the record that fails.
+UPDATE delivery_failing SET others_through = 1 WHERE host = @host;
+
+-- name: DropFailing :exec
+-- Drops the failing records of a partition up to a position.
+DELETE FROM delivery_failing WHERE host = @host AND partition = @partition AND position <= @position;
+
+-- name: ForgetFailing :exec
+DELETE FROM delivery_failing WHERE host = @host;
 
 -- name: MarkUnwell :one
 -- Counts a failure, unless one was counted already and its next try has not come.
-INSERT INTO delivery_receivers (host, failures, reason, stuck_partition, stuck_position, stuck_tries, last_failed_at, last_failure)
-VALUES (@host, 1, @reason, @stuck_partition, @stuck_position, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), @reason)
+INSERT INTO delivery_receivers (host, failures, reason, last_failed_at, last_failure)
+VALUES (@host, 1, @reason, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), @reason)
 ON CONFLICT (host) DO UPDATE SET
   failures = CASE WHEN delivery_receivers.failures > 0 AND delivery_receivers.next_try_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     THEN delivery_receivers.failures ELSE delivery_receivers.failures + 1 END,
   reason = excluded.reason,
-  stuck_tries = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
-    AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.stuck_tries + 1 ELSE 1 END,
-  others_through = CASE WHEN delivery_receivers.stuck_partition = excluded.stuck_partition
-    AND delivery_receivers.stuck_position = excluded.stuck_position THEN delivery_receivers.others_through ELSE 0 END,
-  stuck_partition = excluded.stuck_partition, stuck_position = excluded.stuck_position,
   probing_until = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
   last_failed_at = excluded.last_failed_at, last_failure = excluded.last_failure
-RETURNING failures, stuck_tries;
+RETURNING failures;
 
 -- name: SetNextTry :one
 UPDATE delivery_receivers
@@ -112,9 +137,8 @@ WHERE host = @host AND failures > 0 AND next_try_at <= strftime('%Y-%m-%dT%H:%M:
 RETURNING host;
 
 -- name: Recover :exec
--- Keeps the record that failed: if it fails again while others go through, it is the record that fails.
 UPDATE delivery_receivers SET failures = 0, next_try_at = NULL, probing_until = NULL, reason = '',
-  others_through = stuck_tries > 0, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE host = @host;
 
 -- name: Took :exec
