@@ -27,19 +27,25 @@ type server struct {
 	// join makes the server follow the relay, and joined reads what it thinks of it.
 	join   func(ctx context.Context, relay string) error
 	joined string // SQL: 1 when the relay is accepted
+	// leave makes it leave the relay: join joins it again.
+	leave func(ctx context.Context, relay string) error
 	// SQL with %[1]s for the URI as a literal: whether the server has the live post, its text, the display
 	// name of the actor, whether anyone is recorded as boosting or liking the post.
 	has, text, name, boosted, liked string
 	// pinned reads whether the post is among its author's pins.
 	pinned string
+	// moved reads whether the server holds that the author moved.
+	moved string
 
 	post   func(ctx context.Context, text, visibility string) (post, error)
 	edit   func(ctx context.Context, p post, text string) error
 	remove func(ctx context.Context, p post) error
 	boost  func(ctx context.Context, p post) error
-	like   func(ctx context.Context, p post) error
-	pin    func(ctx context.Context, p post) error
-	rename func(ctx context.Context, name string) error
+	// unboost takes the boost back.
+	unboost func(ctx context.Context, p post) error
+	like    func(ctx context.Context, p post) error
+	pin     func(ctx context.Context, p post) error
+	rename  func(ctx context.Context, name string) error
 }
 
 // post is a post on its own server.
@@ -134,7 +140,7 @@ func mastodonAPI(s *server, c *http.Client, token string) {
 	s.remove = func(ctx context.Context, p post) error {
 		return api(ctx, c, token, http.MethodDelete, base+"/statuses/"+p.id, nil, nil)
 	}
-	s.boost, s.like, s.pin = act("reblog"), act("favourite"), act("pin")
+	s.boost, s.unboost, s.like, s.pin = act("reblog"), act("unreblog"), act("favourite"), act("pin")
 	s.rename = func(ctx context.Context, name string) error {
 		return api(ctx, c, token, http.MethodPatch, base+"/accounts/update_credentials", map[string]any{"display_name": name}, nil)
 	}
@@ -149,11 +155,15 @@ func mastodon(service, host, db, token string, c *http.Client) *server {
 		boosted: `SELECT count(*) FROM statuses b JOIN statuses s ON s.id = b.reblog_of_id WHERE s.uri = %[1]s AND b.deleted_at IS NULL`,
 		liked:   `SELECT count(*) FROM favourites f JOIN statuses s ON s.id = f.status_id WHERE s.uri = %[1]s`,
 		pinned:  `SELECT count(*) FROM status_pins p JOIN statuses s ON s.id = p.status_id WHERE s.uri = %[1]s`,
+		moved:   `SELECT count(*) FROM accounts WHERE uri = %[1]s AND moved_to_account_id IS NOT NULL`,
 		join: func(ctx context.Context, relay string) error {
 			err := run(ctx, service, "bin/rails", "runner",
 				`Relay.where(inbox_url: "https://`+relay+`/inbox").first_or_create!.enable!`)
 			return err
 		}}
+	s.leave = func(ctx context.Context, relay string) error {
+		return run(ctx, service, "bin/rails", "runner", `Relay.find_by!(inbox_url: "https://`+relay+`/inbox").disable!`)
+	}
 	mastodonAPI(s, c, token)
 	return s
 }
@@ -166,13 +176,20 @@ func misskey(admin, token string, c *http.Client) *server {
 		name:    `SELECT name FROM "user" WHERE uri = %[1]s`,
 		boosted: `SELECT count(*) FROM note b JOIN note s ON s.id = b."renoteId" WHERE s.uri = %[1]s`,
 		liked:   `SELECT count(*) FROM note_reaction r JOIN note s ON s.id = r."noteId" WHERE s.uri = %[1]s`,
-		pinned:  `SELECT count(*) FROM user_note_pining p JOIN note s ON s.id = p."noteId" WHERE s.uri = %[1]s`}
+		pinned:  `SELECT count(*) FROM user_note_pining p JOIN note s ON s.id = p."noteId" WHERE s.uri = %[1]s`,
+		moved:   `SELECT count(*) FROM "user" WHERE uri = %[1]s AND "movedToUri" IS NOT NULL`}
 	call := func(ctx context.Context, token, endpoint string, body map[string]any, out any) error {
 		body["i"] = token
 		return api(ctx, c, "", http.MethodPost, "https://misskey.test/api/"+endpoint, body, out)
 	}
 	s.join = func(ctx context.Context, relay string) error {
 		return call(ctx, admin, "admin/relays/add", map[string]any{"inbox": "https://" + relay + "/inbox"}, nil)
+	}
+	s.leave = func(ctx context.Context, relay string) error {
+		return call(ctx, admin, "admin/relays/remove", map[string]any{"inbox": "https://" + relay + "/inbox"}, nil)
+	}
+	s.unboost = func(ctx context.Context, p post) error {
+		return call(ctx, token, "notes/unrenote", map[string]any{"noteId": p.id}, nil)
 	}
 	s.post = func(ctx context.Context, text, visibility string) (post, error) {
 		var o struct {
@@ -212,10 +229,14 @@ func akkoma(token string, c *http.Client) *server {
 		boosted: `SELECT count(*) FROM activities WHERE data->>'type' = 'Announce' AND data->>'object' = %[1]s`,
 		liked:   `SELECT count(*) FROM activities WHERE data->>'type' = 'Like' AND data->>'object' = %[1]s`,
 		pinned:  `SELECT count(*) FROM users WHERE pinned_objects ? %[1]s`,
+		moved:   `SELECT 0 FROM users WHERE ap_id = %[1]s`, // it keeps no such thing
 		join: func(ctx context.Context, relay string) error {
 			err := run(ctx, "akkoma", "/opt/akkoma/bin/pleroma_ctl", "relay", "follow", "https://"+relay+"/actor")
 			return err
 		}}
+	s.leave = func(ctx context.Context, relay string) error {
+		return run(ctx, "akkoma", "/opt/akkoma/bin/pleroma_ctl", "relay", "unfollow", "https://"+relay+"/actor")
+	}
 	mastodonAPI(s, c, token)
 	return s
 }
@@ -228,7 +249,8 @@ func gotosocial(token string, c *http.Client) *server {
 		name:    `SELECT display_name FROM accounts WHERE uri = %[1]s`,
 		boosted: `SELECT count(*) FROM statuses b JOIN statuses s ON s.id = b.boost_of_id WHERE s.uri = %[1]s`,
 		liked:   `SELECT count(*) FROM status_faves f JOIN statuses s ON s.id = f.status_id WHERE s.uri = %[1]s`,
-		pinned:  `SELECT count(*) FROM status_pins p JOIN statuses s ON s.id = p.status_id WHERE s.uri = %[1]s`}
+		pinned:  `SELECT count(*) FROM status_pins p JOIN statuses s ON s.id = p.status_id WHERE s.uri = %[1]s`,
+		moved:   `SELECT count(*) FROM accounts WHERE uri = %[1]s AND moved_to_uri <> ''`}
 	mastodonAPI(s, c, token)
 	s.join = func(ctx context.Context, relay string) error {
 		// The server subscribes, and the user lets the relay have their posts.
@@ -236,13 +258,30 @@ func gotosocial(token string, c *http.Client) *server {
 		return errors.Join(api(ctx, c, token, http.MethodPost, "https://gts.test/api/v1/admin/relay_subscriptions", body, nil),
 			api(ctx, c, token, http.MethodPost, "https://gts.test/api/v1/relay_pushes", body, nil))
 	}
+	s.leave = func(ctx context.Context, relay string) error {
+		var errs []error
+		for _, path := range []string{"admin/relay_subscriptions", "relay_pushes"} {
+			var relays []map[string]any
+			if err := api(ctx, c, token, http.MethodGet, "https://gts.test/api/v1/"+path, nil, &relays); err != nil {
+				errs = append(errs, err)
+			}
+			for _, r := range relays {
+				if fmt.Sprint(r["relay_actor_uri"]) == "https://"+relay+"/actor" {
+					errs = append(errs, api(ctx, c, token, http.MethodDelete, fmt.Sprintf("https://gts.test/api/v1/%s/%v", path, r["id"]), nil, nil))
+				}
+			}
+		}
+		return errors.Join(errs...)
+	}
 	return s
 }
 
 func my(token string, c *http.Client) *server {
 	s := &server{host: "my.test", db: "my",
 		joined: `SELECT count(*) FROM relays r JOIN relay_states s ON s.relay_id = r.id WHERE r.url = %[1]s AND s.state = 'accepted'`,
-		has:    `SELECT count(*) FROM statuses s JOIN status_heads h ON h.status_id = s.id WHERE s.uri = %[1]s`,
+		// What a deleted account wrote is hidden at once, and erased later.
+		has: `SELECT count(*) FROM statuses s JOIN status_heads h ON h.status_id = s.id WHERE s.uri = %[1]s
+			AND NOT EXISTS (SELECT 1 FROM account_lifecycle_states l WHERE l.account_id = s.author_account_id AND l.state = 'deleted')`,
 		text: `SELECT b.content_html FROM statuses s JOIN status_heads h ON h.status_id = s.id
 			JOIN status_revision_bodies b ON b.revision_id = h.revision_id WHERE s.uri = %[1]s LIMIT 1`,
 		name: `SELECT r.display_name FROM accounts a JOIN account_profile_heads h ON h.account_id = a.id
@@ -250,7 +289,8 @@ func my(token string, c *http.Client) *server {
 		boosted: `SELECT count(*) FROM boosts b JOIN statuses s ON s.id = b.status_id WHERE s.uri = %[1]s`,
 		liked: `SELECT (SELECT count(*) FROM favourites f WHERE f.status_id = s.id) + (SELECT count(*) FROM reactions r WHERE r.status_id = s.id)
 			FROM statuses s WHERE s.uri = %[1]s`,
-		pinned: `SELECT count(*) FROM status_pins p JOIN statuses s ON s.id = p.status_id WHERE s.uri = %[1]s`}
+		pinned: `SELECT count(*) FROM status_pins p JOIN statuses s ON s.id = p.status_id WHERE s.uri = %[1]s`,
+		moved:  `SELECT count(*) FROM account_moves m JOIN accounts a ON a.id = m.account_id WHERE a.uri = %[1]s`}
 	call := func(ctx context.Context, method, path string, body, out any) error {
 		return api(ctx, c, token, method, "https://my.test/api/v1"+path, body, out)
 	}
@@ -259,9 +299,21 @@ func my(token string, c *http.Client) *server {
 			return call(ctx, http.MethodPost, "/statuses/"+p.id+"/"+action, nil, nil)
 		}
 	}
+	id := func(ctx context.Context, relay string) (string, error) {
+		return sql(ctx, "my", "SELECT id FROM relays WHERE url = 'https://"+relay+"/inbox'")
+	}
 	s.join = func(ctx context.Context, relay string) error {
-		err := run(ctx, "my", "my", "admin", "relay", "create", "https://"+relay+"/inbox")
-		return err
+		if known, err := id(ctx, relay); err == nil && known != "" {
+			return run(ctx, "my", "my", "admin", "relay", "follow", known)
+		}
+		return run(ctx, "my", "my", "admin", "relay", "create", "https://"+relay+"/inbox")
+	}
+	s.leave = func(ctx context.Context, relay string) error {
+		known, err := id(ctx, relay)
+		if err != nil {
+			return err
+		}
+		return run(ctx, "my", "my", "admin", "relay", "unfollow", known)
 	}
 	s.post = func(ctx context.Context, text, visibility string) (post, error) {
 		var o struct{ ID, URI string }
@@ -274,7 +326,7 @@ func my(token string, c *http.Client) *server {
 	s.remove = func(ctx context.Context, p post) error {
 		return call(ctx, http.MethodDelete, "/statuses/"+p.id, nil, nil)
 	}
-	s.boost, s.like, s.pin = act("boost"), act("favourite"), act("pin")
+	s.boost, s.unboost, s.like, s.pin = act("boost"), act("unboost"), act("favourite"), act("pin")
 	s.rename = func(ctx context.Context, name string) error {
 		return call(ctx, http.MethodPatch, "/accounts/update_credentials", map[string]any{"display_name": name}, nil)
 	}

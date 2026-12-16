@@ -146,7 +146,7 @@ live() {
 		-e RELAY_KEY_FILE=/live/key.pem -e RELAY_LISTEN=:8080 -e RELAY_ALLOW_PRIVATE_NETWORKS=true -e SSL_CERT_FILE=/certs/ca.pem
 		-e RELAY_ADMIN_ENROLL=true -e RELAY_CONTACT=operator@live.test -e RELAY_LOG_LEVEL="${RELAY_LOG_LEVEL:-info}"
 		-v "$state/live:/live:ro" -v "$state/certs/ca.pem:/certs/ca.pem:ro" --entrypoint /live/relay)
-	"${run[@]}" --rm "$image" schema apply
+	"${run[@]}" --rm "$image" schema apply -allow-destructive
 	"${run[@]}" -d --name "$live_name" --network-alias live "$image" serve >/dev/null
 	say "live.test runs as the container $live_name: docker logs -f $live_name"
 }

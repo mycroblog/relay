@@ -35,10 +35,17 @@ func takesOriginal(kind, from, to string, ld bool) bool {
 		return isMastodon(to) && ld || to == "gotosocial" && from == "my" || to == "my" && from == "gotosocial"
 	case "Delete":
 		return to == "my" || (isMastodon(to) || to == "misskey") && ld
+	case "Move":
+		// `my` fetches the Move from its server, where Mastodon has none.
+		return (isMastodon(to) || to == "misskey") && ld
+	case "boost is undone":
+		// `my` fetches the Undo from its server, and nobody serves one.
+		return to == "misskey" && ld
 	case "Update of the author":
 		// Misskey cannot verify the signature of a Mastodon actor since 4.5: its JSON-LD safe mode refuses the
 		// WebFinger context.
-		return to == "my" || isMastodon(to) && ld || to == "misskey" && ld && !isMastodon(from)
+		// `my` fetches the author again, and Mastodon serves the old actor for mastodonCache.
+		return to == "my" && !isMastodon(from) || isMastodon(to) && ld || to == "misskey" && ld && !isMastodon(from)
 	case "boost brings the post":
 		return isMastodon(to) && ld || to == "misskey" && ld
 	case "boost is recorded":

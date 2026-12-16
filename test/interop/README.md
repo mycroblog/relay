@@ -26,7 +26,8 @@
 ```sh
 test/interop/stack.sh up       # 3 分ほど。test/interop/.state に証明書・秘密・トークンを置く
 go test -tags interop -count=1 -timeout 40m ./test/interop/
-test/interop/stack.sh live     # このリレーを作り直して live.test として動かす（TestLive が使う）
+test/interop/stack.sh live     # このリレーを作り直して live.test として動かす
+go test -tags interop -count=1 -timeout 60m -run TestLive ./test/interop/
 test/interop/stack.sh live-stop
 test/interop/stack.sh logs     # 各コンテナのログを .state/logs に書く
 test/interop/stack.sh down     # コンテナ、ボリューム、.state を消す
@@ -38,6 +39,8 @@ test/interop/stack.sh down     # コンテナ、ボリューム、.state を消�
 - `TestKeyChangeSameID` は Misskey に古い鍵を 12 時間覚えさせる。もう一度試すには環境を作り直す。
 - 試験の外で `.state` の参加の記録と相手の DB が食い違ったら、環境を作り直す。
 - `TestLive` は、すべてのサーバーを `live.test` に参加させ、各サーバーの公開投稿とその編集が、ほかのすべてのサーバーに届くかを見る。`TestLiveCondition` は、リレー全体の条件を `live.test` の管理 API で変え、タグ付きの投稿だけが届くかを見る（Akkoma の投稿は URI だけで届くので、リレーの取得も確かめる）。`TestLiveAdmin` は、各サーバーの管理者が自分のアカウントで `live.test` にログインし、自分のサーバーだけを扱えるかを見る。どれも `live.test` が動いていなければ飛ばす。
+- `TestLiveKinds` は、投稿と編集のほかにリレーが流すすべての種類（未収載の投稿、ブーストと取り消し、いいね、ピン留め、プロフィール、削除）を、`TestLiveAccounts` は使い捨てのアカウントの引っ越しと削除を、`TestLiveLeave` は脱退した後に何も流れず、参加し直せば流れることを見る。
+- 検証用リレーの試験（`TestAnnounce` と `TestForward*` など）は、`live.test` を止めて動かす。動いていると、同じ投稿を `live.test` が先に届けてしまう。
 - `live.test` の設定は管理 API で変える。試験は、コンテナのログにある登録の URL で運営者になり、発行した API トークンを `.state/live-token` に残す。URL は起動から 1 時間で切れるので、切れていたら `stack.sh live` をやり直す。
 - `INTEROP_LISTEN` は検証用リレーが待ち受けるアドレス（既定は `127.0.0.1:18680`）を変える。
 - `INTEROP_CAPTURE` にディレクトリを渡すと、検証用リレーの inbox に届いた本文を、届いた順・送り手・種類の名前で 1 件ずつそこに書く。受付の試験に使う実物のアクティビティは、こうして集めた。
