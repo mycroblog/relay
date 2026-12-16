@@ -217,7 +217,7 @@ func TestForwardActions(t *testing.T) {
 			eachSender(t, func(t *testing.T, from string) {
 				p, _, _ := publish(t, from)
 				// Servers pin a few posts at most.
-				t.Cleanup(func() { _ = e.servers[from].remove(context.WithoutCancel(t.Context()), p) })
+				t.Cleanup(func() { e.servers[from].discard(t, p) })
 				if a.known {
 					spread(t, from, p)
 				}

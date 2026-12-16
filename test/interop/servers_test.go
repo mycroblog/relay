@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"testing"
 )
 
 // server is one real server: how to act on it as its user `poster`, and how to read its database. The tests
@@ -45,11 +46,26 @@ type server struct {
 	unboost func(ctx context.Context, p post) error
 	like    func(ctx context.Context, p post) error
 	pin     func(ctx context.Context, p post) error
-	rename  func(ctx context.Context, name string) error
+	// unpin is set where a deleted post keeps its place among the few that can be pinned.
+	unpin  func(ctx context.Context, p post) error
+	rename func(ctx context.Context, name string) error
 }
 
 // post is a post on its own server.
 type post struct{ id, uri string }
+
+// discard takes away a post that may be pinned.
+func (s *server) discard(t *testing.T, p post) {
+	ctx := context.WithoutCancel(t.Context())
+	if s.unpin != nil {
+		if err := s.unpin(ctx, p); err != nil {
+			t.Errorf("%s: unpinning: %v", s.host, err)
+		}
+	}
+	if err := s.remove(ctx, p); err != nil {
+		t.Errorf("%s: deleting: %v", s.host, err)
+	}
+}
 
 // queries bounds the processes that read the databases at a time.
 var queries = make(chan struct{}, 16)
@@ -327,6 +343,9 @@ func my(token string, c *http.Client) *server {
 		return call(ctx, http.MethodDelete, "/statuses/"+p.id, nil, nil)
 	}
 	s.boost, s.unboost, s.like, s.pin = act("boost"), act("unboost"), act("favourite"), act("pin")
+	s.unpin = func(ctx context.Context, p post) error {
+		return call(ctx, http.MethodDelete, "/statuses/"+p.id+"/pin", nil, nil)
+	}
 	s.rename = func(ctx context.Context, name string) error {
 		return call(ctx, http.MethodPatch, "/accounts/update_credentials", map[string]any{"display_name": name}, nil)
 	}

@@ -152,7 +152,7 @@ func TestLiveKinds(t *testing.T) {
 		eachSender(t, func(t *testing.T, from string) {
 			p, _ := livePost(t, from)
 			s := e.servers[from]
-			t.Cleanup(func() { _ = s.remove(context.WithoutCancel(t.Context()), p) })
+			t.Cleanup(func() { s.discard(t, p) })
 			if err := s.like(t.Context(), p); err != nil {
 				t.Fatal(err)
 			}
