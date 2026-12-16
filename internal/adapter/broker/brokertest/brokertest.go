@@ -79,17 +79,41 @@ func RemoveStreams(t testing.TB, prefix string) {
 	}
 }
 
-// PubSub points the clients of Pub/Sub that the test makes at the emulator of RELAY_TEST_PUBSUB_HOST.
-func PubSub(t testing.TB) {
+// The settings of `task cloud`: with them, the tests of the clouds run against the caller's own account in place of
+// the emulators (ADR-0010 §3; test/cloud/README.md). Nothing else sets them.
+const (
+	realProject = "RELAY_CLOUD_PUBSUB_PROJECT"
+	realRegion  = "RELAY_CLOUD_PUBSUB_REGION"
+	realAWS     = "RELAY_CLOUD_AWS"
+)
+
+// PubSub returns the project and the region that the clients of Pub/Sub that the test makes use: the emulator of
+// RELAY_TEST_PUBSUB_HOST, or Pub/Sub itself when real.
+func PubSub(t testing.TB) (project, region string, real bool) {
 	t.Helper()
+	if p := os.Getenv(realProject); p != "" {
+		return p, variable(t, realRegion), true
+	}
+	if os.Getenv(realAWS) != "" {
+		t.Skip(realProject + " is not set")
+	}
 	t.Setenv("PUBSUB_EMULATOR_HOST", variable(t, "RELAY_TEST_PUBSUB_HOST"))
+	return "relay-test", "", false
 }
 
-// AWS points the clients of AWS that the test makes at the server of RELAY_TEST_AWS_ENDPOINT.
-func AWS(t testing.TB) {
+// AWS points the clients of AWS that the test makes at the server of RELAY_TEST_AWS_ENDPOINT, or leaves them to the
+// credentials of the environment when real.
+func AWS(t testing.TB) (real bool) {
 	t.Helper()
+	if os.Getenv(realAWS) != "" {
+		return true
+	}
+	if os.Getenv(realProject) != "" {
+		t.Skip(realAWS + " is not set")
+	}
 	t.Setenv("AWS_ENDPOINT_URL", variable(t, "RELAY_TEST_AWS_ENDPOINT"))
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	return false
 }

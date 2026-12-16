@@ -15,6 +15,7 @@ import (
 
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
 	"github.com/mycroblog/relay/internal/adapter/aws"
@@ -27,14 +28,51 @@ import (
 	"github.com/mycroblog/relay/internal/app/wake/waketest"
 )
 
-func load(t *testing.T) sdk.Config {
+func load(t *testing.T) (cfg sdk.Config, real bool) {
 	t.Helper()
-	brokertest.AWS(t)
+	real = brokertest.AWS(t)
 	cfg, err := aws.Load(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cfg
+	return cfg, real
+}
+
+// remove removes the queues and the topic of a test once it ends: in an account of one's own they would stay.
+func remove(t *testing.T, cfg sdk.Config, prefix string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx := context.Background()
+		q, n := sqs.NewFromConfig(cfg), sns.NewFromConfig(cfg)
+		queues := sqs.NewListQueuesPaginator(q, &sqs.ListQueuesInput{QueueNamePrefix: sdk.String(prefix + "-"), MaxResults: sdk.Int32(100)})
+		for queues.HasMorePages() {
+			page, err := queues.NextPage(ctx)
+			if err != nil {
+				t.Error(err)
+				break
+			}
+			for _, u := range page.QueueUrls {
+				if _, err := q.DeleteQueue(ctx, &sqs.DeleteQueueInput{QueueUrl: sdk.String(u)}); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		topics := sns.NewListTopicsPaginator(n, &sns.ListTopicsInput{})
+		for topics.HasMorePages() {
+			page, err := topics.NextPage(ctx)
+			if err != nil {
+				t.Error(err)
+				break
+			}
+			for _, topic := range page.Topics {
+				if strings.Contains(*topic.TopicArn, ":"+prefix+"-") {
+					if _, err := n.DeleteTopic(ctx, &sns.DeleteTopicInput{TopicArn: topic.TopicArn}); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+		}
+	})
 }
 
 // oneReceive lets one receive at a time through. SQS gives nothing more of a group while a message of it is held, but
@@ -55,10 +93,13 @@ func (o *oneReceive) Do(r *http.Request) (*http.Response, error) {
 }
 
 func TestInlet(t *testing.T) {
-	cfg := load(t)
+	cfg, real := load(t)
 	one := &oneReceive{HTTPClient: awshttp.NewBuildableClient()}
-	cfg.HTTPClient = one
+	if !real {
+		cfg.HTTPClient = one
+	}
 	c := aws.New(cfg, aws.Options{Prefix: brokertest.Name(), Inlet: true})
+	remove(t, cfg, c.Prefix)
 	if err := c.Check(t.Context()); err == nil {
 		t.Fatal("no queue, and nothing wrong")
 	}
@@ -77,14 +118,15 @@ func TestInlet(t *testing.T) {
 	}
 	log := slog.New(slog.DiscardHandler)
 	inlettest.Inlet(t, d.Log(), recordlog.NewBatcher(in, 100), func(ctx context.Context, g *recordlog.Ingester) { c.Run(ctx, g, log) })
-	if one.receives.Load() == 0 {
+	if !real && one.receives.Load() == 0 {
 		t.Error("the receives were not told from the other requests")
 	}
 }
 
 func TestWake(t *testing.T) {
-	cfg := load(t)
+	cfg, _ := load(t)
 	c := aws.New(cfg, aws.Options{Prefix: brokertest.Name(), Wake: true})
+	remove(t, cfg, c.Prefix)
 	for range 2 {
 		if err := c.Apply(t.Context()); err != nil {
 			t.Fatal(err)
