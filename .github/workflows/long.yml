@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The failure tests over every way to set the relay up, for longer than on each change (ADR-0010).
+name: long
+on:
+  schedule: [{ cron: "17 18 * * 6" }]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: [sqlite, postgres, nats, valkey, pubsub, aws]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - uses: arduino/setup-task@v2
+        with: { version: 3.x }
+      - run: task chaos -- -shape ${{ matrix.shape }} -for 20m -long -settle 30m
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.shape }}
+          path: test/lab/.state/*/*.log
+          include-hidden-files: true

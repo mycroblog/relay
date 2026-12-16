@@ -21,3 +21,26 @@ jobs:
         with:
           version: 3.x
       - run: task check
+  # The failure tests, for a short time and another seed each time (ADR-0010 §2).
+  chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: [sqlite, postgres]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+      - run: task chaos -- -shape ${{ matrix.shape }} -for 1m
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.shape }}
+          path: test/lab/.state/*/*.log
+          include-hidden-files: true

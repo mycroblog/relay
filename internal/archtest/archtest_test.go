@@ -8,7 +8,8 @@
 //   - app imports domain and app, and none of the SDKs of databases, brokers or clouds.
 //   - interface imports app and domain, not adapter: an entrance does not know what stores the state.
 //   - adapter imports app and domain, not interface.
-//   - Only adapter, platform and the test helpers import the SDKs.
+//   - Only adapter, platform, the test helpers and the tools in test/ import the SDKs.
+//   - Nothing outside test/ imports what is in it: the tools of testing never get into the relay.
 package archtest
 
 import (
@@ -81,7 +82,8 @@ func TestDependencies(t *testing.T) {
 	}
 	for _, p := range pkgs {
 		from, fromMod := layer(p.ImportPath)
-		helper := strings.HasSuffix(p.ImportPath, "test") // dbtest and the like
+		tool := strings.HasPrefix(p.ImportPath, module+"test/")
+		helper := tool || strings.HasSuffix(p.ImportPath, "test") // dbtest and the like
 		for _, imp := range p.Imports {
 			to, toMod := layer(imp)
 			bad := ""
@@ -120,6 +122,9 @@ func TestDependencies(t *testing.T) {
 			}
 			if from != "adapter" && from != "platform" && from != "cmd" && !helper && bad == "" && isSDK(imp) {
 				bad = "only adapters and the platform import SDKs"
+			}
+			if !tool && strings.HasPrefix(imp, module+"test/") {
+				bad = "nothing but the tools of testing imports them"
 			}
 			if bad != "" {
 				t.Errorf("%s imports %s: %s", p.ImportPath, imp, bad)

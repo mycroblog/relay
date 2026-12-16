@@ -98,3 +98,44 @@ tasks:
     desc: Run the interoperability tests (the stack must be up; see test/interop/README.md)
     cmds:
       - go test -tags interop -count=1 -timeout 50m ./test/interop/
+
+  cloud:
+    desc: Run the contracts of the clouds' adapters against your own accounts, before a release (test/cloud/README.md)
+    deps: [services]
+    env:
+      RELAY_TEST_POSTGRES_URL: "{{.POSTGRES_URL}}"
+    preconditions:
+      - sh: '[ -n "$RELAY_CLOUD_PUBSUB_PROJECT$RELAY_CLOUD_AWS" ]'
+        msg: Set RELAY_CLOUD_PUBSUB_PROJECT or RELAY_CLOUD_AWS; test/cloud/README.md tells how
+    cmds:
+      - go test -count=1 -timeout 60m -v ./internal/adapter/pubsub ./internal/adapter/aws
+      - go test -count=1 -v -run TestReal ./internal/adapter/keysource
+
+  chaos:
+    desc: "Break what the relay stands on, and check that it keeps its promises: task chaos -- -shape nats -for 5m (test/lab/README.md)"
+    cmds:
+      - go run ./test/lab chaos {{.CLI_ARGS}}
+
+  load:
+    desc: "Measure what the relay can do: task load -- -receivers 1000 -processes 1,2 (test/lab/README.md)"
+    cmds:
+      - go run ./test/lab load {{.CLI_ARGS}}
+
+  image:
+    desc: Build the image for this machine
+    cmds:
+      - docker buildx build --load --build-arg VERSION={{.VERSION | default "dev"}} -t relay:{{.VERSION | default "dev"}} .
+
+  dist:
+    desc: "Build the binaries to publish, with their checksums: task dist VERSION=1.2.3"
+    deps: [web]
+    requires:
+      vars: [VERSION]
+    cmds:
+      - rm -rf dist && mkdir -p dist
+      - for: { matrix: { OS: [linux, darwin], ARCH: [amd64, arm64] } }
+        cmd: |
+          dir=dist/relay_{{.VERSION}}_{{.ITEM.OS}}_{{.ITEM.ARCH}} && mkdir "$dir" &&
+          CGO_ENABLED=0 GOOS={{.ITEM.OS}} GOARCH={{.ITEM.ARCH}} go build -trimpath -ldflags "-s -w -X github.com/mycroblog/relay/internal/platform/process.Version={{.VERSION}}" -o "$dir/relay" ./cmd/relay &&
+          cp LICENSE README.md "$dir/" && tar -C dist -czf "$dir.tar.gz" "$(basename "$dir")" && rm -r "$dir"
+      - cd dist && sha256sum *.tar.gz > SHA256SUMS
