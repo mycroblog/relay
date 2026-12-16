@@ -1,0 +1,12 @@
+.git
+.github
+.task
+bin
+docs
+examples
+project
+test
+**/node_modules
+web/dist
+**/.state
+**/*.log

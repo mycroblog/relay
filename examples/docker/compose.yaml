@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# A relay on one machine: the relay with SQLite, and Caddy in front of it, which gets the certificate by itself.
+# See docs/en/operators.md or docs/ja/operators.md.
+#
+#   cp .env.example .env     # and write the name of your relay in it
+#   docker compose up -d
+name: relay
+
+x-relay: &relay
+  image: ghcr.io/mycroblog/relay:${RELAY_VERSION:-latest}
+  environment:
+    RELAY_HOST: ${RELAY_HOST:?set it in .env to the name of your relay}
+    RELAY_DATABASE: sqlite
+    RELAY_DATABASE_URL: /data/relay.db
+    RELAY_KEY_FILE: /key/relay.pem
+    RELAY_CONTACT: ${RELAY_CONTACT:-}
+    RELAY_ADMIN_ENROLL: ${RELAY_ADMIN_ENROLL:-false}
+  volumes:
+    - data:/data
+    - key:/key:ro
+
+services:
+  # Makes the relay's private key the first time. Keep a copy of it: with another one, the servers that take part
+  # do not know the relay.
+  key:
+    image: alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+    command:
+      - sh
+      - -euc
+      - |
+        [ -s /key/relay.pem ] && exit 0
+        apk add --no-cache openssl >/dev/null
+        umask 077
+        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /key/relay.new 2>/dev/null
+        chown 65532:65532 /key/relay.new
+        mv /key/relay.new /key/relay.pem
+    volumes: [key:/key]
+
+  # Brings the database to the schema of the relay's version, at every start.
+  schema:
+    <<: *relay
+    command: [schema, apply]
+    depends_on:
+      key: { condition: service_completed_successfully }
+
+  relay:
+    <<: *relay
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      schema: { condition: service_completed_successfully }
+
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    command: [caddy, reverse-proxy, --from, "${RELAY_HOST}", --to, "relay:8080"]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: [caddy:/data]
+    depends_on: [relay]
+
+volumes:
+  data:
+  key:
+  caddy:
