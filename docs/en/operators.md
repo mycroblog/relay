@@ -130,6 +130,16 @@ PostgreSQL alone is enough for most relays. Each part can be given to a broker b
 
 Run `relay broker apply` before the first start and after a change of these: it makes the streams, topics and queues. `serve` only checks them. A process also makes a subscription or a queue of its own when it starts, and removes it when it stops, so it needs the rights for that.
 
+### When to share the limits in Valkey
+
+The whole relay sends at most 8 posts to one participant at once. With `RELAY_LIMITS=database`, these 8 are divided by the number of processes with the role `delivery`: with 4 processes, each has 2. How often the keys of signatures are fetched is divided in the same way, by the processes with the role `intake`. With `RELAY_LIMITS=valkey` nothing is divided: every process takes from the same allowance.
+
+- **A few processes**: `database` is enough.
+- **More than 8 processes with `delivery`**: use `valkey`. A process cannot have less than 1, so with `database` a participant would get more than 8 at once.
+- **Posts pile up for a participant that answers slowly**: `valkey` may help even with few processes. A process that has most of the work can then use all 8.
+
+When Valkey is down, the delivery goes on with fewer at once. Posts from a server whose key the relay does not have yet are not taken until Valkey is back; that server sends them again later.
+
 ### Pub/Sub that starts the delivery
 
 For Cloud Run without CPU between requests. Give `RELAY_WAKE=pubsub` and:
