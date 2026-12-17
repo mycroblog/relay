@@ -3,7 +3,6 @@
 package db_test
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
@@ -19,20 +18,7 @@ func sqliteDelivery(t *testing.T) deliverytest.Env {
 	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 		t.Fatal(err)
 	}
-	return deliverytest.Env{Width: app.SingleWidth, Store: d.Delivery(), Log: d.Log(), Attributes: d.Attribute(), Rewind: func(t *testing.T, by time.Duration) {
-		back := func(col string) string {
-			return fmt.Sprintf("%s = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', %s, '-%.3f seconds')", col, col, by.Seconds())
-		}
-		for _, q := range []string{
-			"UPDATE delivery_receivers SET " + back("next_try_at") + ", " + back("probing_until"),
-			"UPDATE delivery_failing SET " + back("next_try_at"),
-			"UPDATE delivery_reservations SET " + back("send_at"),
-		} {
-			if _, err := d.Write.ExecContext(t.Context(), q); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}}
+	return deliverytest.Env{Width: app.SingleWidth, Store: d.Delivery(), Log: d.Log(), Attributes: d.Attribute(), Rewind: dbtest.Rewind(t, d)}
 }
 
 func postgresDelivery(t *testing.T) deliverytest.Env {
@@ -40,17 +26,7 @@ func postgresDelivery(t *testing.T) deliverytest.Env {
 	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 		t.Fatal(err)
 	}
-	return deliverytest.Env{Width: app.DefaultWidth, Store: d.Delivery(), Log: d.Log(), Attributes: d.Attribute(), Rewind: func(t *testing.T, by time.Duration) {
-		for _, q := range []string{
-			"UPDATE delivery_receivers SET next_try_at = next_try_at - make_interval(secs => $1), probing_until = probing_until - make_interval(secs => $1)",
-			"UPDATE delivery_failing SET next_try_at = next_try_at - make_interval(secs => $1)",
-			"UPDATE delivery_reservations SET send_at = send_at - make_interval(secs => $1)",
-		} {
-			if _, err := d.Pool.Exec(t.Context(), q, by.Seconds()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}}
+	return deliverytest.Env{Width: app.DefaultWidth, Store: d.Delivery(), Log: d.Log(), Attributes: d.Attribute(), Rewind: dbtest.Rewind(t, d)}
 }
 
 func TestDeliveryStore(t *testing.T) {
@@ -74,7 +50,7 @@ func TestDelivery(t *testing.T) {
 			if _, err := l.Apply(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			e.Log = l
+			e.Log, e.Stamped = l, true
 			return e
 		})
 	})
@@ -82,7 +58,12 @@ func TestDelivery(t *testing.T) {
 		t.Parallel()
 		deliverytest.Worker(t, func(t *testing.T) deliverytest.Env {
 			e := sqliteDelivery(t)
-			e.Log = &recordlog.Valkey{Log: e.Log, Client: brokertest.Valkey(t), Prefix: brokertest.Name(), Logger: dbtest.Logger(t)}
+			l := &recordlog.Valkey{Log: e.Log, Client: brokertest.Valkey(t), Prefix: brokertest.Name(), Logger: dbtest.Logger(t)}
+			rewind := e.Rewind
+			e.Log, e.Rewind = l, func(by time.Duration) {
+				rewind(by)
+				l.Prefix = brokertest.Name() // the records there have the times from before: what Valkey holds may vanish
+			}
 			return e
 		})
 	})

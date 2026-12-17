@@ -37,7 +37,7 @@ func TestLog(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		recordlogtest.Log(t, d.Log())
+		recordlogtest.Log(t, d.Log(), dbtest.Rewind(t, d))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
@@ -45,7 +45,7 @@ func TestLog(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		recordlogtest.Log(t, d.Log())
+		recordlogtest.Log(t, d.Log(), dbtest.Rewind(t, d))
 	})
 	t.Run("batched", func(t *testing.T) {
 		t.Parallel()
@@ -53,7 +53,7 @@ func TestLog(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		recordlogtest.Log(t, recordlog.NewBatcher(d.Log(), 100))
+		recordlogtest.Log(t, recordlog.NewBatcher(d.Log(), 100), dbtest.Rewind(t, d))
 	})
 }
 
@@ -64,7 +64,7 @@ func TestInbound(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		recordlogtest.Inbound(t, d.Log(), d.Log())
+		recordlogtest.Inbound(t, d.Log(), d.Log(), dbtest.Rewind(t, d))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
@@ -72,6 +72,6 @@ func TestInbound(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		recordlogtest.Inbound(t, d.Log(), d.Log())
+		recordlogtest.Inbound(t, d.Log(), d.Log(), dbtest.Rewind(t, d))
 	})
 }

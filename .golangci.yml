@@ -7,6 +7,7 @@ linters:
   enable:
     - bodyclose
     - errorlint
+    - forbidigo
     - gosec
     - misspell
     - nilerr
@@ -17,6 +18,14 @@ linters:
     - unparam
     - usestdlibvars
   settings:
+    # A test waits for something to happen, never for time to pass (ADR-0010 §6): kerneltest has the waits.
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.(Sleep|After|AfterFunc|Tick|NewTimer|NewTicker)$
+          msg: a test does not wait for time to pass; see internal/domain/kernel/kerneltest/wait.go
+        - pattern: ^context\.(WithTimeout|WithDeadline)(Cause)?$
+          msg: a test does not depend on how long something takes; see internal/domain/kernel/kerneltest/wait.go
     revive:
       rules:
         - name: exported
@@ -24,6 +33,11 @@ linters:
   exclusions:
     generated: strict
     rules:
+      # Only the tests are held to it; those of test/ talk to real servers.
+      - path-except: ^internal/.*(_test\.go|test/[a-z_]+\.go)$
+        linters: [forbidigo]
+      - path: ^internal/domain/kernel/kerneltest/wait\.go$
+        linters: [forbidigo]
       - path: _test\.go
         linters: [gosec, noctx]
       - path: test/interop/

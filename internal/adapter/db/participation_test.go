@@ -16,7 +16,7 @@ func TestParticipationStore(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		participationtest.Store(t, d.Participation())
+		participationtest.Store(t, d.Participation(), dbtest.Rewind(t, d))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
@@ -24,6 +24,6 @@ func TestParticipationStore(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		participationtest.Store(t, d.Participation())
+		participationtest.Store(t, d.Participation(), dbtest.Rewind(t, d))
 	})
 }

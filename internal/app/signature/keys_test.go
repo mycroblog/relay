@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mycroblog/relay/internal/app/outbound"
@@ -202,7 +203,9 @@ func TestKeyAloneIsConfirmedByItsOwner(t *testing.T) {
 	}
 }
 
-func TestConcurrentFetchesBecomeOne(t *testing.T) {
+func TestConcurrentFetchesBecomeOne(t *testing.T) { synctest.Test(t, concurrentFetches) }
+
+func concurrentFetches(t *testing.T) {
 	keys, _, d, c := setup()
 	keyID := actor + "#main-key"
 	k := newKey(t)
@@ -216,7 +219,7 @@ func TestConcurrentFetchesBecomeOne(t *testing.T) {
 			errs <- err
 		})
 	}
-	time.Sleep(100 * time.Millisecond)
+	synctest.Wait() // one fetches, and the others wait for it
 	close(d.gate)
 	wg.Wait()
 	close(errs)

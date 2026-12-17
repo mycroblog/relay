@@ -15,10 +15,11 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel"
 )
 
-// Log checks a log that holds nothing.
-func Log(t *testing.T, l recordlog.Log) {
+// Log checks a log that holds nothing. rewind moves back the times that the log keeps, as if the duration had passed;
+// nil for a log whose broker gives the times, which nobody can move.
+func Log(t *testing.T, l recordlog.Log, rewind func(time.Duration)) {
 	t.Run("append and read", func(t *testing.T) { appendRead(t, l) })
-	t.Run("trim", func(t *testing.T) { trim(t, l) })
+	t.Run("trim", func(t *testing.T) { trim(t, l, rewind) })
 	t.Run("concurrent", func(t *testing.T) { concurrent(t, l) })
 }
 
@@ -96,7 +97,11 @@ func appendRead(t *testing.T, l recordlog.Log) {
 	}
 }
 
-func trim(t *testing.T, l recordlog.Log) {
+func trim(t *testing.T, l recordlog.Log, rewind func(time.Duration)) {
+	pass := rewind
+	if pass == nil {
+		pass = func(time.Duration) {}
+	}
 	ctx := t.Context()
 	p := 3
 	var recs []kernel.Record
@@ -126,6 +131,7 @@ func trim(t *testing.T, l recordlog.Log) {
 	if tail, err := l.Tail(ctx, p); err != nil || tail != 5 {
 		t.Fatal(tail, err)
 	}
+	pass(time.Minute) // the next is taken later than the rest
 	if out, err := l.Append(ctx, []kernel.Record{record(p, 200)}); err != nil || out[0].Position != 6 {
 		t.Fatal(out, err)
 	}
@@ -140,8 +146,13 @@ func trim(t *testing.T, l recordlog.Log) {
 	if e, err := l.Expired(ctx, p, time.Hour); err != nil || e >= 4 {
 		t.Fatal(e, err)
 	}
-	time.Sleep(20 * time.Millisecond)
-	if e, err := l.Expired(ctx, p, 10*time.Millisecond); err != nil || e != 6 {
+	// Older than the age. Where no time can be moved, the log is asked as if it were an hour later.
+	age := -time.Hour
+	if rewind != nil {
+		rewind(2 * time.Hour)
+		age = time.Hour
+	}
+	if e, err := l.Expired(ctx, p, age); err != nil || e != 6 {
 		t.Fatal(e, err)
 	}
 	if e, err := l.Expired(ctx, 9, 0); err != nil || e != 0 {
@@ -165,12 +176,14 @@ func trim(t *testing.T, l recordlog.Log) {
 	if b, err := l.Before(ctx, 9, time.Now()); err != nil || b != 0 {
 		t.Fatal(b, err)
 	}
-	// Only up to the first that is not expired.
-	time.Sleep(20 * time.Millisecond)
+	// Only up to the first that is not expired. Where no time can be moved, what Before tells has to do.
+	if rewind == nil {
+		return
+	}
 	if _, err := l.Append(ctx, []kernel.Record{record(p, 201)}); err != nil {
 		t.Fatal(err)
 	}
-	if e, err := l.Expired(ctx, p, 15*time.Millisecond); err != nil || e != 6 {
+	if e, err := l.Expired(ctx, p, time.Hour); err != nil || e != 6 {
 		t.Fatal(e, err)
 	}
 }
@@ -235,7 +248,7 @@ func concurrent(t *testing.T, l recordlog.Log) {
 }
 
 // Inbound checks the side of the log that an inlet needs: l and in are one log that holds nothing.
-func Inbound(t *testing.T, l recordlog.Log, in recordlog.Inbound) {
+func Inbound(t *testing.T, l recordlog.Log, in recordlog.Inbound, rewind func(time.Duration)) {
 	ctx := t.Context()
 	first, err := in.AppendOnce(ctx, []kernel.Record{record(1, 1), record(2, 2), record(1, 3)})
 	if err != nil || first[0].Position != 1 || first[1].Position != 1 || first[2].Position != 2 {
@@ -294,8 +307,8 @@ func Inbound(t *testing.T, l recordlog.Log, in recordlog.Inbound) {
 	if err := in.Spill(ctx, id, []byte{1}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(20 * time.Millisecond)
-	if err := in.ForgetInbound(ctx, 10*time.Millisecond, 10*time.Millisecond); err != nil {
+	rewind(2 * time.Hour)
+	if err := in.ForgetInbound(ctx, time.Hour, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := in.Spilled(ctx, id); err != nil || found {
@@ -307,14 +320,18 @@ func Inbound(t *testing.T, l recordlog.Log, in recordlog.Inbound) {
 }
 
 // Move checks that to takes over the records of from, with their positions and times: to holds what is to be dropped.
-func Move(t *testing.T, from recordlog.Log, to recordlog.Movable) {
+func Move(t *testing.T, from, to recordlog.Movable) {
 	ctx := t.Context()
 	var in []kernel.Record
 	for i := range 250 {
 		in = append(in, record(1, i))
 	}
 	in = append(in, record(2, 300), record(5, 301))
-	if _, err := from.Append(ctx, in); err != nil {
+	// Long ago, so that a log that gives them the time of the move is found out.
+	for i := range in {
+		in[i].Received = time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Millisecond)
+	}
+	if _, err := from.Restore(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range [][2]int{{1, 30}, {5, 1}} { // the fifth is empty, and goes on after 1
@@ -328,7 +345,6 @@ func Move(t *testing.T, from recordlog.Log, to recordlog.Movable) {
 	if _, err := recordlog.Move(ctx, from, to, false); !errors.Is(err, recordlog.ErrNotEmpty) {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
 	n, err := recordlog.Move(ctx, from, to, true)
 	if err != nil || n != 221 {
 		t.Fatal(n, err)
@@ -351,7 +367,7 @@ func Move(t *testing.T, from recordlog.Log, to recordlog.Movable) {
 			t.Fatalf("partition %d: %d records, not %d", p, len(b), len(a))
 		}
 		for i := range a {
-			if !same(b[i], a[i]) || a[i].Received.Sub(b[i].Received).Abs() >= time.Millisecond {
+			if time.Since(b[i].Received) < 47*time.Hour || !same(b[i], a[i]) || a[i].Received.Sub(b[i].Received).Abs() >= time.Millisecond {
 				t.Fatalf("partition %d:\n%+v\n%+v", p, b[i], a[i])
 			}
 		}

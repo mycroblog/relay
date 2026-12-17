@@ -23,6 +23,7 @@ import (
 	"github.com/mycroblog/relay/internal/domain/delivery"
 	"github.com/mycroblog/relay/internal/domain/kernel"
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
 // Worker checks the delivery on a real store and log, on a new database for each part.
@@ -59,7 +60,8 @@ type bench struct {
 	retention time.Duration
 	condition filter.Condition    // the relay's
 	fetched   map[string][]string // the hashtags of the posts that fetches find, by URI; others fail
-	clock     time.Duration       // how far the worker's clock is ahead
+	// still is what the worker takes for the time; zero: what it is.
+	still time.Time
 }
 
 func newBench(t *testing.T, e Env) *bench {
@@ -96,7 +98,10 @@ func newBench(t *testing.T, e Env) *bench {
 		Now: func() time.Time {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			return time.Now().Add(b.clock)
+			if b.still.IsZero() {
+				return time.Now()
+			}
+			return b.still
 		},
 	}
 	b.reserver = &app.Reserver{Worker: b.worker}
@@ -213,6 +218,45 @@ func (b *bench) set(host string, f func(*app.Target)) {
 	b.targets[host] = t
 }
 
+// later has the duration pass, for the database and for what the bench tells of the participants.
+func (b *bench) later(by time.Duration) {
+	b.env.Rewind(by)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for host, t := range b.targets {
+		t.Since = t.Since.Add(-by)
+		t.Moves = slices.Clone(t.Moves)
+		for i := range t.Moves {
+			t.Moves[i].At = t.Moves[i].At.Add(-by)
+		}
+		b.targets[host] = t
+	}
+}
+
+// between returns a time after everything that the log has taken, and before everything that it takes from now on.
+func (b *bench) between(t *testing.T) time.Time {
+	t.Helper()
+	if !b.env.Stamped {
+		b.later(20 * time.Second)
+		return time.Now().Add(-10 * time.Second)
+	}
+	tails, err := b.env.Log.Tails(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last time.Time
+	for p, tail := range tails {
+		recs, err := b.env.Log.Read(t.Context(), p, tail-1, 1)
+		if err != nil || len(recs) != 1 {
+			t.Fatal(recs, err)
+		}
+		if at := recs[0].Received; at.After(last) {
+			last = at
+		}
+	}
+	return last.Add(time.Nanosecond)
+}
+
 func (b *bench) answer(host string, a answer) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -254,6 +298,26 @@ func (b *bench) post(t *testing.T, kind kernel.Kind, sender, author string, n in
 	return id
 }
 
+// runStill is run while no time passes for the worker: however slow the machine is, what fails meanwhile is not tried
+// again.
+func (b *bench) runStill(t *testing.T) {
+	t.Helper()
+	b.runAt(t, time.Now())
+}
+
+// runAt is run while the worker's clock stands at a time.
+func (b *bench) runAt(t *testing.T, at time.Time) {
+	t.Helper()
+	still := func(at time.Time) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.still = at
+	}
+	still(at)
+	defer still(time.Time{})
+	b.run(t)
+}
+
 // run delivers until nothing moves.
 func (b *bench) run(t *testing.T) {
 	t.Helper()
@@ -267,6 +331,18 @@ func (b *bench) run(t *testing.T) {
 		}
 	}
 	t.Fatal("the delivery does not settle")
+}
+
+// runAsDue is run just after the next try of a participant has come: not so late that a record that failed is tried
+// for want of another (MinBackoff later).
+func (b *bench) runAsDue(t *testing.T, host string) {
+	t.Helper()
+	b.later(time.Hour) // the database has its own clock
+	ov, err := b.env.Store.Overview(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.runAt(t, ov.Health[host].NextTry.Add(delivery.MinBackoff/2))
 }
 
 // inOrder checks that a participant took each id once, and those of one author in the order given.
@@ -361,18 +437,19 @@ func notWell(t *testing.T, b *bench) {
 		return http.StatusAccepted, nil
 	})
 	authors := map[string][]string{}
+	began := time.Now()
 	for n := range 20 {
 		author := fmt.Sprintf("u%d", n%2)
 		authors[author] = append(authors[author], b.post(t, kernel.Create, "s.example", author, n+1))
 	}
-	b.run(t)
+	b.runStill(t)
 	inOrder(t, b.received("a.example"), authors["u0"], authors["u1"])
 	ov, err := b.env.Store.Overview(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := ov.Health["x.example"]
-	if len(ov.Detached["x.example"]) == 0 || h.Failures != 1 || h.Reason != "status 503" || time.Until(h.NextTry) < 20*time.Second {
+	if len(ov.Detached["x.example"]) == 0 || h.Failures != 1 || h.Reason != "status 503" || h.NextTry.Sub(began) < 20*time.Second {
 		t.Fatalf("%+v", ov)
 	}
 	// More records: the group goes on without it.
@@ -380,19 +457,19 @@ func notWell(t *testing.T, b *bench) {
 		author := fmt.Sprintf("u%d", n%2)
 		authors[author] = append(authors[author], b.post(t, kernel.Create, "s.example", author, n+1))
 	}
-	b.run(t)
+	b.runStill(t)
 	inOrder(t, b.received("a.example"), authors["u0"], authors["u1"])
 	before := len(b.received("x.example"))
 	// Its time comes while it is still not well: one try, no more.
 	sick.Store(1)
-	b.env.Rewind(t, time.Hour)
+	b.later(time.Hour)
 	tries := b.triesOf("x.example")
-	b.run(t)
+	b.runStill(t)
 	if b.triesOf("x.example") != tries+1 || len(b.received("x.example")) != before {
 		t.Fatalf("%d tries, %d taken", b.triesOf("x.example")-tries, len(b.received("x.example"))-before)
 	}
 	sick.Store(2)
-	b.env.Rewind(t, time.Hour)
+	b.later(time.Hour)
 	b.run(t)
 	inOrder(t, b.received("x.example"), authors["u0"], authors["u1"])
 	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Detached) != 0 || ov.Health["x.example"].Failures != 0 {
@@ -449,15 +526,8 @@ func hanging(t *testing.T, b *bench) {
 			author := fmt.Sprintf("u%d", a)
 			want[author] = append(want[author], b.post(t, kernel.Create, "s.example", author, 10*n+a))
 		}
-		end := time.Now().Add(15 * time.Second)
 		for _, host := range others {
-			for len(b.received(host)) < 4*(n+1) {
-				if time.Now().After(end) {
-					t.Errorf("%s has %d of %d", host, len(b.received(host)), 4*(n+1))
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			kerneltest.Eventually(t, host+" gets the posts", func() bool { return len(b.received(host)) >= 4*(n+1) })
 		}
 	}
 	if len(b.received("x.example")) != 0 {
@@ -484,11 +554,14 @@ func failingAlone(t *testing.T, b *bench) {
 	b.join("x.example", misskey)
 	var bad atomic.Value
 	bad.Store("")
+	begun := make(chan struct{})
+	begin := sync.OnceFunc(func() { close(begun) })
 	b.answer("x.example", func(doc map[string]any) (int, http.Header) {
 		if idOf(doc) == bad.Load() {
+			begin()
 			return http.StatusInternalServerError, nil
 		}
-		time.Sleep(20 * time.Millisecond) // ends after the one that fails
+		<-begun // the others go through after the one that fails was sent
 		return http.StatusAccepted, nil
 	})
 	want := map[string][]string{}
@@ -506,7 +579,7 @@ func failingAlone(t *testing.T, b *bench) {
 	}
 	bad.Store("") // it passes after all: nothing is lost
 	for range 3 {
-		b.env.Rewind(t, time.Hour)
+		b.later(time.Hour)
 		b.run(t)
 	}
 	var all [][]string
@@ -592,7 +665,7 @@ func stuck(t *testing.T, b *bench) {
 		if rep, _ := b.env.Store.Report(t.Context(), "x.example"); rep.Counts[app.Stuck] > 0 {
 			break
 		}
-		b.env.Rewind(t, 3*time.Hour)
+		b.later(3 * time.Hour)
 		b.run(t)
 	}
 	inOrder(t, b.received("x.example"), rest["u1"], rest["u2"])
@@ -622,7 +695,7 @@ func flaky(t *testing.T, b *bench) {
 	for n := 2; tries < delivery.AwayAfter && n < 10*delivery.AwayAfter; n++ {
 		good = append(good, b.post(t, kernel.Create, "s.example", "u1", n))
 		b.run(t)
-		b.env.Rewind(t, 3*time.Hour)
+		b.later(3 * time.Hour)
 	}
 	b.run(t)
 	inOrder(t, b.received("x.example"), []string{late}, good)
@@ -649,14 +722,13 @@ func failingTogether(t *testing.T, b *bench) {
 		}
 		return http.StatusAccepted, nil
 	})
-	b.run(t)
+	b.runStill(t)
 	ov, err := b.env.Store.Overview(t.Context())
 	if h := ov.Health["x.example"]; err != nil || h.Failures != 1 || len(h.Failing) != many {
 		t.Fatalf("%+v %v", h, err)
 	}
 	good := b.post(t, kernel.Create, "s.example", "good", many)
-	b.env.Rewind(t, delivery.MinBackoff+time.Second)
-	b.run(t)
+	b.runAsDue(t, "x.example")
 	inOrder(t, b.received("x.example"), []string{good})
 	if ov, err = b.env.Store.Overview(t.Context()); err != nil || ov.Health["x.example"].Failures != 0 {
 		t.Fatalf("%+v %v", ov.Health, err)
@@ -689,10 +761,9 @@ func failingInFront(t *testing.T, b *bench) {
 		}
 		return http.StatusAccepted, nil
 	})
-	b.run(t)
+	b.runStill(t)
 	good := b.post(t, kernel.Create, "s.example", other, behind+1)
-	b.env.Rewind(t, delivery.MinBackoff+time.Second)
-	b.run(t)
+	b.runAsDue(t, "x.example")
 	inOrder(t, b.received("x.example"), []string{good})
 	for range 2 * delivery.StuckAfter {
 		if rep, err := b.env.Store.Report(t.Context(), "x.example"); err != nil {
@@ -703,10 +774,10 @@ func failingInFront(t *testing.T, b *bench) {
 		if ov, err := b.env.Store.Overview(t.Context()); err != nil || ov.Health["x.example"].Failures > 1 {
 			t.Fatalf("%+v %v", ov.Health, err)
 		}
-		b.env.Rewind(t, time.Hour)
+		b.later(time.Hour)
 		b.run(t)
 	}
-	b.env.Rewind(t, time.Hour)
+	b.later(time.Hour)
 	b.run(t)
 	inOrder(t, b.received("x.example"), rest, []string{good})
 	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Detached) != 0 || ov.Health["x.example"].Failures != 0 {
@@ -737,13 +808,13 @@ func stuckMany(t *testing.T, b *bench) {
 		if rep, _ = b.env.Store.Report(t.Context(), "x.example"); rep.Counts[app.Stuck] == 12 {
 			break
 		}
-		b.env.Rewind(t, 3*time.Hour)
+		b.later(3 * time.Hour)
 		b.run(t)
 	}
 	if rep.Counts[app.Stuck] != 12 {
 		t.Fatalf("%+v", rep.Counts)
 	}
-	b.env.Rewind(t, 3*time.Hour)
+	b.later(3 * time.Hour)
 	b.run(t)
 	inOrder(t, b.received("x.example"), good...)
 	if ov, err := b.env.Store.Overview(t.Context()); err != nil || len(ov.Health["x.example"].Failing) != 0 || len(ov.Detached["x.example"]) != 0 {
@@ -765,7 +836,7 @@ func reservation(t *testing.T, b *bench) {
 	if n, err := b.reserver.Once(t.Context()); err != nil || n != 0 {
 		t.Fatal("sent before its time", n, err)
 	}
-	b.env.Rewind(t, delivery.EditDelay)
+	b.later(delivery.EditDelay + time.Minute)
 	if n, err := b.reserver.Once(t.Context()); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
@@ -815,10 +886,14 @@ func retention(t *testing.T, b *bench) {
 	if recs, _ := b.env.Log.Read(t.Context(), p, 0, 100); len(recs) != 6 {
 		t.Fatalf("%d held", len(recs))
 	}
-	b.mu.Lock()
-	b.retention = time.Millisecond
-	b.mu.Unlock()
-	time.Sleep(10 * time.Millisecond)
+	if b.env.Stamped {
+		// No time can be moved there: the log is asked as if it were an hour after the end of the retention.
+		b.mu.Lock()
+		b.retention = -time.Hour
+		b.mu.Unlock()
+	} else {
+		b.later(73 * time.Hour)
+	}
 	if err := b.patrol.Once(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -826,7 +901,7 @@ func retention(t *testing.T, b *bench) {
 		t.Fatalf("%d held", len(recs))
 	}
 	b.answer("x.example", nil)
-	b.env.Rewind(t, time.Hour)
+	b.later(time.Hour)
 	b.run(t)
 	if got := b.received("x.example"); len(got) != 0 {
 		t.Fatalf("%v", got)
@@ -855,9 +930,7 @@ func retention(t *testing.T, b *bench) {
 func since(t *testing.T, b *bench) {
 	b.join("a.example", misskey)
 	old := b.post(t, kernel.Create, "s.example", "u0", 1)
-	time.Sleep(10 * time.Millisecond)
-	joined := time.Now()
-	time.Sleep(10 * time.Millisecond)
+	joined := b.between(t)
 	fresh := b.post(t, kernel.Create, "s.example", "u0", 2)
 	b.run(t)
 	b.mu.Lock()
@@ -868,8 +941,8 @@ func since(t *testing.T, b *bench) {
 	inOrder(t, b.received("a.example"), []string{old, fresh, later})
 	inOrder(t, b.received("n.example"), []string{fresh, later})
 	// Joining again starts again.
-	b.set("n.example", func(t *app.Target) { t.Since = time.Now() })
-	time.Sleep(10 * time.Millisecond)
+	again := b.between(t)
+	b.set("n.example", func(t *app.Target) { t.Since = again })
 	last := b.post(t, kernel.Create, "s.example", "u0", 4)
 	b.run(t)
 	inOrder(t, b.received("n.example"), []string{fresh, later, last})

@@ -98,14 +98,14 @@ func claims(t *testing.T, s app.Store) {
 
 	// An expired hold is free.
 	b := "https://a.example/activities/2"
-	claim(t, s, b, "one", -time.Second, app.Mine)
+	claim(t, s, b, "one", -time.Minute, app.Mine)
 	claim(t, s, b, "two", time.Minute, app.Mine)
 	claim(t, s, b, "one", time.Minute, app.Busy)
 
 	// So is an activity whose record expired.
 	c := "https://a.example/activities/3"
 	claim(t, s, c, "one", time.Minute, app.Mine)
-	if err := s.Settle(ctx, c, -time.Second, nil); err != nil {
+	if err := s.Settle(ctx, c, -time.Minute, nil); err != nil {
 		t.Fatal(err)
 	}
 	claim(t, s, c, "two", time.Minute, app.Mine)
@@ -156,7 +156,7 @@ func marks(t *testing.T, s app.Store) {
 	}
 	// An expired mark is not known.
 	other := "https://a.example/notes/2"
-	if err := s.Settle(ctx, "https://a.example/d/4", -time.Second, []intake.Mark{{Kind: intake.DeletedPost, URI: other}}); err != nil {
+	if err := s.Settle(ctx, "https://a.example/d/4", -time.Minute, []intake.Mark{{Kind: intake.DeletedPost, URI: other}}); err != nil {
 		t.Fatal(err)
 	}
 	known(t, s, other, author, intake.Known{AuthorDeleted: true})
@@ -164,7 +164,7 @@ func marks(t *testing.T, s app.Store) {
 	if err := s.Settle(ctx, "https://a.example/d/5", time.Hour, []intake.Mark{{Kind: intake.DeletedPost, URI: other}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Settle(ctx, "https://a.example/d/6", -time.Second, []intake.Mark{{Kind: intake.DeletedPost, URI: other}}); err != nil {
+	if err := s.Settle(ctx, "https://a.example/d/6", -time.Minute, []intake.Mark{{Kind: intake.DeletedPost, URI: other}}); err != nil {
 		t.Fatal(err)
 	}
 	known(t, s, other, author, intake.Known{PostDeleted: true, AuthorDeleted: true})
@@ -184,8 +184,8 @@ func sweep(t *testing.T, s app.Store) {
 	gone := "https://a.example/notes/swept"
 	for i := range 5 {
 		a := "https://a.example/swept/" + string(rune('a'+i))
-		claim(t, s, a+"/hold", "one", -time.Second, app.Mine)
-		if err := s.Settle(ctx, a, -time.Second, []intake.Mark{{Kind: intake.DeletedPost, URI: gone + string(rune('a'+i))}}); err != nil {
+		claim(t, s, a+"/hold", "one", -time.Minute, app.Mine)
+		if err := s.Settle(ctx, a, -time.Minute, []intake.Mark{{Kind: intake.DeletedPost, URI: gone + string(rune('a'+i))}}); err != nil {
 			t.Fatal(err)
 		}
 	}

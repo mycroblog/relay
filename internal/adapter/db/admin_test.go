@@ -16,7 +16,7 @@ func TestAdminStore(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		admintest.Store(t, d.Admin())
+		admintest.Store(t, d.Admin(), dbtest.Rewind(t, d))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
@@ -24,7 +24,7 @@ func TestAdminStore(t *testing.T) {
 		if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 			t.Fatal(err)
 		}
-		admintest.Store(t, d.Admin())
+		admintest.Store(t, d.Admin(), dbtest.Rewind(t, d))
 	})
 }
 

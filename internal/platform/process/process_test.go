@@ -17,8 +17,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 	"github.com/mycroblog/relay/internal/platform/config"
 	"github.com/mycroblog/relay/internal/platform/process"
 )
@@ -50,7 +50,7 @@ func TestServe(t *testing.T) {
 	_ = l.Close()
 	cfg, err := config.Load([]string{"RELAY_HOST=relay.example", "RELAY_DATABASE=sqlite", "RELAY_DATABASE_URL=" + filepath.Join(t.TempDir(), "relay.db"),
 		"RELAY_KEY_SOURCE=env", "RELAY_KEY_PEM=" + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
-		"RELAY_LISTEN=" + addr, "RELAY_ADMIN_ENROLL=true", "RELAY_CONTACT=operator@relay.example", "RELAY_SHUTDOWN_TIMEOUT=5s"})
+		"RELAY_LISTEN=" + addr, "RELAY_ADMIN_ENROLL=true", "RELAY_CONTACT=operator@relay.example", "RELAY_SHUTDOWN_TIMEOUT=2m"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,19 +80,15 @@ func TestServe(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		return res.StatusCode, string(b)
 	}
-	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
-		if s, _ := get("/readyz"); s == http.StatusOK {
-			break
-		}
+	kerneltest.Eventually(t, "the process is ready", func() bool {
 		select {
 		case err := <-served:
 			t.Fatalf("stopped: %v\n%s", err, out)
 		default:
 		}
-		if time.Since(start) > 20*time.Second {
-			t.Fatalf("not ready\n%s", out)
-		}
-	}
+		s, _ := get("/readyz")
+		return s == http.StatusOK
+	})
 	if s, _ := get("/actor"); s != http.StatusOK {
 		t.Errorf("the actor: %d", s)
 	}
@@ -110,12 +106,7 @@ func TestServe(t *testing.T) {
 	}
 
 	stop()
-	select {
-	case err := <-served:
-		if err != nil {
-			t.Error(err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the process did not stop")
+	if err := kerneltest.Receive(t, "the process stops", served); err != nil {
+		t.Error(err)
 	}
 }

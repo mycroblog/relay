@@ -23,8 +23,8 @@ import (
 )
 
 // Rotation checks a store of the change of the relay's key, on a new database, and a change of keys on it. rewind
-// moves back by d every time the change waits for.
-func Rotation(t *testing.T, s app.RotationStore, rewind func(t *testing.T, d time.Duration)) {
+// moves back every time that the store holds, as if the duration had passed.
+func Rotation(t *testing.T, s app.RotationStore, rewind func(by time.Duration)) {
 	ctx := t.Context()
 	if st, err := s.KeyState(ctx); err != nil || st != (app.KeyState{}) {
 		t.Fatal(st, err)
@@ -108,7 +108,7 @@ func Rotation(t *testing.T, s app.RotationStore, rewind func(t *testing.T, d tim
 	if err := r.Once(ctx); err != nil || len(inboxes.updates("a.example")) != 1 {
 		t.Fatal("sent twice", err)
 	}
-	rewind(t, app.SwitchAfter+time.Minute)
+	rewind(app.SwitchAfter + time.Minute)
 	if err := r.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -130,14 +130,14 @@ func Rotation(t *testing.T, s app.RotationStore, rewind func(t *testing.T, d tim
 	use(keys[1], keys[0])
 	// Once the last one takes the Update and its wait is over, the change ends by itself.
 	inboxes.refuses("b.example", false)
-	rewind(t, 3*time.Hour)
+	rewind(3 * time.Hour)
 	if err := r.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := s.KeyState(ctx); st.Previous != first.KeyID {
 		t.Fatal("ended before the wait", st)
 	}
-	rewind(t, app.SwitchAfter+time.Minute)
+	rewind(app.SwitchAfter + time.Minute)
 	if err := r.Once(ctx); err != nil {
 		t.Fatal(err)
 	}

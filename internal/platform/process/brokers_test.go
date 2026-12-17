@@ -21,7 +21,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +32,7 @@ import (
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	intakedomain "github.com/mycroblog/relay/internal/domain/intake"
 	"github.com/mycroblog/relay/internal/domain/kernel"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 	domain "github.com/mycroblog/relay/internal/domain/participation"
 	"github.com/mycroblog/relay/internal/interface/push"
 	"github.com/mycroblog/relay/internal/platform/config"
@@ -55,8 +55,11 @@ type receiver struct {
 	srv *httptest.Server
 	mu  sync.Mutex
 	got []string // the posts announced, in order
-	// answers is how long it takes to answer, in nanoseconds.
-	answers atomic.Int64
+	// holds is closed once it may answer; nil: at once.
+	holds chan struct{}
+	// idle tells that nothing may come now; stray counts what came all the same.
+	idle  bool
+	stray int
 }
 
 func newReceiver(t *testing.T) *receiver {
@@ -69,8 +72,14 @@ func newReceiver(t *testing.T) *receiver {
 		_ = json.Unmarshal(b, &a)
 		r.mu.Lock()
 		r.got = append(r.got, strings.Trim(string(a.Object), `"`))
+		holds := r.holds
+		if r.idle {
+			r.stray++
+		}
 		r.mu.Unlock()
-		time.Sleep(time.Duration(r.answers.Load()))
+		if holds != nil {
+			<-holds
+		}
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(r.srv.Close)
@@ -85,6 +94,9 @@ func newReceiver(t *testing.T) *receiver {
 	t.Cleanup(func() { outboundForTests = nil })
 	return r
 }
+
+// expect tells whether posts may come from now on.
+func (r *receiver) expect(posts bool) { r.mu.Lock(); defer r.mu.Unlock(); r.idle = !posts }
 
 func (r *receiver) posts() []string { r.mu.Lock(); defer r.mu.Unlock(); return slices.Clone(r.got) }
 
@@ -104,7 +116,7 @@ func newTestRelay(t *testing.T, env ...string) *testRelay {
 		r.log = dbtest.Logger(t)
 	}
 	r.env = append([]string{"RELAY_HOST=relay.example", "RELAY_DATABASE=postgres", "RELAY_DATABASE_URL=" + dbtest.PostgresURL(t),
-		"RELAY_KEY_SOURCE=env", "RELAY_KEY_PEM=" + relayKey(), "RELAY_LISTEN=127.0.0.1:0", "RELAY_SHUTDOWN_TIMEOUT=5s",
+		"RELAY_KEY_SOURCE=env", "RELAY_KEY_PEM=" + relayKey(), "RELAY_LISTEN=127.0.0.1:0", "RELAY_SHUTDOWN_TIMEOUT=2m",
 		"RELAY_ALLOW_PRIVATE_NETWORKS=true", "RELAY_BROKER_NAME=" + brokertest.Name()}, env...)
 	db, err := OpenDatabase(t.Context(), r.config())
 	if err != nil {
@@ -187,11 +199,7 @@ func (r *testRelay) take(m *modules, n int) (posts []string) {
 // arrived waits until the receiver has the posts, each once and those of one author in order.
 func (r *testRelay) arrived(want []string) {
 	r.t.Helper()
-	for deadline := time.Now().Add(40 * time.Second); len(r.recv.posts()) < len(want); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			r.t.Fatalf("%d posts of %d arrived: %v", len(r.recv.posts()), len(want), r.recv.posts())
-		}
-	}
+	kerneltest.Eventually(r.t, "the posts arrive", func() bool { return len(r.recv.posts()) >= len(want) })
 	got := r.recv.posts()
 	byAuthor := func(posts []string) map[string][]string {
 		m := map[string][]string{}
@@ -209,19 +217,20 @@ func (r *testRelay) arrived(want []string) {
 // serve runs a process until the returned function is called.
 func (r *testRelay) serve(env ...string) (stop func()) {
 	r.t.Helper()
+	signal, ended := r.start(env...)
+	return func() { signal(); ended() }
+}
+
+// start runs a process until signal is called, and ended waits for its end.
+func (r *testRelay) start(env ...string) (signal, ended func()) {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	cfg := r.config(env...)
 	go func() { served <- Serve(ctx, cfg, r.log) }()
-	return sync.OnceFunc(func() {
-		cancel()
-		select {
-		case err := <-served:
-			if err != nil {
-				r.t.Errorf("the process ended with %v", err)
-			}
-		case <-time.After(20 * time.Second):
-			r.t.Error("the process did not stop")
+	return cancel, sync.OnceFunc(func() {
+		if err := kerneltest.Receive(r.t, "the process stops", served); err != nil {
+			r.t.Errorf("the process ended with %v", err)
 		}
 	})
 }
@@ -272,13 +281,14 @@ func TestStopWhileSending(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go parts.bell.Run(ctx)
-	r.recv.answers.Store(int64(time.Second))
-	stop := r.serve("RELAY_ROLES=delivery")
-	defer stop()
+	answer := make(chan struct{})
+	r.recv.holds = answer
+	signal, ended := r.start("RELAY_ROLES=delivery")
 	want := r.take(web, 2)
-	r.arrived(want) // and is not answered yet
-	stop()
-	r.recv.answers.Store(0)
+	r.arrived(want)
+	signal()
+	close(answer) // only once the process was told to stop
+	ended()
 	want = append(want, r.take(web, 2)...)
 	defer r.serve("RELAY_ROLES=delivery")()
 	r.arrived(want)
@@ -329,23 +339,26 @@ func TestPush(t *testing.T) {
 	if err := ApplyBrokers(t.Context(), r.config(), r.log); err != nil {
 		t.Fatal(err)
 	}
+	// A connection that was made ahead and not used would hold up the end of the server.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	call := func(path, body string) int {
 		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		status := 0
+		kerneltest.Eventually(t, "the process answers", func() bool {
 			q, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+path, strings.NewReader(body))
 			if err != nil {
 				t.Fatal(err)
 			}
 			q.Header.Set("Authorization", "Bearer token")
-			res, err := http.DefaultClient.Do(q)
-			if err == nil {
-				_ = res.Body.Close()
-				return res.StatusCode
+			res, err := client.Do(q)
+			if err != nil {
+				return false
 			}
-			if time.Now().After(deadline) {
-				t.Fatal(err)
-			}
-		}
+			_ = res.Body.Close()
+			status = res.StatusCode
+			return true
+		})
+		return status
 	}
 	// The token is not of Google.
 	stop := r.serve("RELAY_LISTEN="+addr, "RELAY_ROLES=delivery")
@@ -356,7 +369,9 @@ func TestPush(t *testing.T) {
 
 	verifyForTests = func(context.Context, string) error { return nil }
 	defer func() { verifyForTests = nil }()
-	defer r.serve("RELAY_LISTEN="+addr, "RELAY_ROLES=delivery")()
+	stop = r.serve("RELAY_LISTEN="+addr, "RELAY_ROLES=delivery")
+	defer func() { stop() }()
+	r.recv.expect(false) // but while a request to work is in hand
 	var want []string
 	for n := range 3 {
 		actor := "https://a.example/users/1"
@@ -378,16 +393,27 @@ func TestPush(t *testing.T) {
 		}
 		want = append(want, post)
 	}
-	time.Sleep(500 * time.Millisecond)
-	if n := len(r.recv.posts()); n != 0 {
-		t.Fatalf("%d posts went out with no request to send them in", n)
+	// A process that finds them in the log when it starts leaves them too: one that delivered on its own would begin
+	// with them, and end what it began when it stops. It may be stopped before it begins, hence more than once.
+	for range 5 {
+		stop()
+		stop = r.serve("RELAY_LISTEN="+addr, "RELAY_ROLES=delivery")
+		if s := call(push.WakePath+"/none", ""); s != http.StatusNotFound {
+			t.Fatal(s)
+		}
 	}
+	r.recv.expect(true)
 	if s := call(push.WakePath, "{}"); s != http.StatusNoContent {
 		t.Fatal(s)
 	}
+	r.recv.expect(false)
 	r.arrived(want)
 	if s := call(push.PatrolPath, ""); s != http.StatusNoContent {
 		t.Fatal(s)
+	}
+	stop()
+	if r.recv.stray != 0 {
+		t.Fatalf("%d posts went out with no request to send them in", r.recv.stray)
 	}
 }
 

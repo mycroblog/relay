@@ -24,7 +24,6 @@ import (
 	"github.com/mycroblog/relay/internal/adapter/wake"
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/app/recordlog/inlettest"
-	port "github.com/mycroblog/relay/internal/app/wake"
 	"github.com/mycroblog/relay/internal/app/wake/waketest"
 )
 
@@ -140,13 +139,8 @@ func TestWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("bells", func(t *testing.T) {
-		waketest.Bells(t, func(t *testing.T) port.Bell {
-			r := wake.NewRemote(c.NewTransport(), slog.New(slog.DiscardHandler))
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			go func() { defer close(done); r.Run(ctx) }()
-			t.Cleanup(func() { cancel(); <-done })
-			return r
+		waketest.Bells(t, func(*testing.T) waketest.Bell {
+			return wake.NewRemote(c.NewTransport(), slog.New(slog.DiscardHandler))
 		})
 	})
 	out, err := q.ListQueues(t.Context(), &sqs.ListQueuesInput{QueueNamePrefix: sdk.String(c.Prefix + "-tell-")})

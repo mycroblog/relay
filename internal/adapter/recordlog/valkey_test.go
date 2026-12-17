@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/valkey-io/valkey-go"
 
@@ -31,24 +32,29 @@ func (u *unread) Read(ctx context.Context, partition int, after int64, limit int
 	return u.Log.Read(ctx, partition, after, limit)
 }
 
-func valkeyLog(t *testing.T, c valkey.Client) (*recordlog.Valkey, *unread) {
+func valkeyLog(t *testing.T, c valkey.Client) (*recordlog.Valkey, *unread, func(time.Duration)) {
 	d := dbtest.SQLite(t)
 	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 		t.Fatal(err)
 	}
 	u := &unread{Log: d.Log(), reads: true}
-	return &recordlog.Valkey{Log: u, Client: c, Prefix: brokertest.Name(), Logger: slog.New(slog.DiscardHandler)}, u
+	l := &recordlog.Valkey{Log: u, Client: c, Prefix: brokertest.Name(), Logger: slog.New(slog.DiscardHandler)}
+	rewind := dbtest.Rewind(t, d)
+	return l, u, func(by time.Duration) {
+		rewind(by)
+		l.Prefix = brokertest.Name() // the records there have the times from before: what Valkey holds may vanish
+	}
 }
 
 func TestValkey(t *testing.T) {
-	l, _ := valkeyLog(t, brokertest.Valkey(t))
-	recordlogtest.Log(t, l)
+	l, _, rewind := valkeyLog(t, brokertest.Valkey(t))
+	recordlogtest.Log(t, l, rewind)
 }
 
 // What Valkey lost comes from the database, and Valkey that is away does not stop the log.
 func TestValkeyLoses(t *testing.T) {
 	c := brokertest.Valkey(t)
-	l, db := valkeyLog(t, c)
+	l, db, _ := valkeyLog(t, c)
 	var in []kernel.Record
 	for range 5 {
 		in = append(in, kernel.Record{ID: "0190a000-0000-7000-8000-000000000001", Partition: 1, Kind: kernel.Create, Body: []byte("{}")})

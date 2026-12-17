@@ -15,14 +15,15 @@ import (
 	"github.com/mycroblog/relay/internal/domain/participation"
 )
 
-// Store runs the contract on an empty store. It waits on the store's clock, so it takes a few seconds.
-func Store(t *testing.T, s app.Store) {
+// Store runs the contract on an empty store. rewind moves back every time that the store holds, as if the duration had
+// passed.
+func Store(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	t.Run("settings", func(t *testing.T) { settings(t, s) })
 	t.Run("update", func(t *testing.T) { update(t, s) })
-	t.Run("responses", func(t *testing.T) { responses(t, s) })
+	t.Run("responses", func(t *testing.T) { responses(t, s, rewind) })
 	t.Run("blocks", func(t *testing.T) { blocks(t, s) })
 	t.Run("software", func(t *testing.T) { software(t, s) })
-	t.Run("conditions", func(t *testing.T) { conditions(t, s) })
+	t.Run("conditions", func(t *testing.T) { conditions(t, s, rewind) })
 	t.Run("changes", func(t *testing.T) { changes(t, s) })
 }
 
@@ -202,7 +203,7 @@ func drain(t *testing.T, s app.Store) {
 	}
 }
 
-func responses(t *testing.T, s app.Store) {
+func responses(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	ctx := t.Context()
 	drain(t, s)
 	// A LitePub server: an Accept, then a Follow, in that order.
@@ -262,11 +263,11 @@ func responses(t *testing.T, s app.Store) {
 	}
 	// A lease that ran out goes to the next claim; the first holder cannot complete it.
 	join(t, s, "c.example", "")
-	c1, found, err := s.Claim(ctx, 100*time.Millisecond)
+	c1, found, err := s.Claim(ctx, 10*time.Minute)
 	if err != nil || !found || c1.Host != "c.example" {
 		t.Fatalf("%+v %v %v", c1, found, err)
 	}
-	time.Sleep(1100 * time.Millisecond)
+	rewind(11 * time.Minute)
 	c2, found, err := s.Claim(ctx, time.Minute)
 	if err != nil || !found || c2.ID != c1.ID || c2.Attempts != 2 {
 		t.Fatalf("the expired lease: %+v %v %v", c2, found, err)
@@ -379,7 +380,7 @@ func since(t *testing.T, s app.Store) {
 
 // conditions checks a participant's own condition, and the moves recorded when it gets or loses one while the
 // delivery goes to it.
-func conditions(t *testing.T, s app.Store) {
+func conditions(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	ctx := t.Context()
 	const host = "cond.example"
 	if found, err := s.SetCondition(ctx, host, filter.Condition{}); found || err != nil {
@@ -421,11 +422,11 @@ func conditions(t *testing.T, s app.Store) {
 	if err := ignoreFound(s.SetCondition(ctx, host, filter.Condition{})); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(5 * time.Millisecond)
+	rewind(2 * time.Minute)
 	if err := ignoreFound(s.SetCondition(ctx, host, tags)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(5 * time.Millisecond)
+	rewind(time.Minute)
 	if err := ignoreFound(s.SetCondition(ctx, host, filter.Condition{ExcludeLangs: []string{"ja"}})); err != nil {
 		t.Fatal(err)
 	}
@@ -450,8 +451,8 @@ func conditions(t *testing.T, s app.Store) {
 	if len(get().Moves) != 2 {
 		t.Fatal("forgot recent moves")
 	}
-	time.Sleep(20 * time.Millisecond)
-	if err := s.ForgetMoves(ctx, 10*time.Millisecond); err != nil {
+	rewind(2 * time.Hour)
+	if err := s.ForgetMoves(ctx, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if r := get(); len(r.Moves) != 0 || r.Condition.Empty() {

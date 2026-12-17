@@ -13,13 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/domain/intake"
 	"github.com/mycroblog/relay/internal/domain/kernel"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
 // DB is the log in the database.
@@ -127,23 +127,25 @@ func Inlet(t *testing.T, db DB, in recordlog.Log, run func(ctx context.Context, 
 			}
 		}
 	}
-	for deadline := time.Now().Add(2 * time.Minute); ; {
-		n, all := 0, 0
+	arrived := func() bool {
 		for a := range authors {
-			n, all = n+len(got(a)), all+len(want[a])
+			if len(got(a)) < len(want[a]) {
+				return false
+			}
 		}
-		if n >= all {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d records of %d arrived", n, all)
-		}
-		select {
-		case <-took:
-		case <-time.After(time.Second):
-		}
+		return true
 	}
-	time.Sleep(2 * time.Second) // what would come twice
+	kerneltest.Eventually(t, "the records arrive", arrived)
+	kerneltest.Receive(t, "the ingester tells that it took some", took)
+	// What would come twice comes before what its author does next: the inlet keeps their order.
+	for a := range authors {
+		r := record(a, 200, []byte("{}"))
+		if _, err := in.Append(ctx, []kernel.Record{r}); err != nil {
+			t.Fatal(err)
+		}
+		want[a] = append(want[a], r)
+	}
+	kerneltest.Eventually(t, "the last records arrive", arrived)
 	for a := range authors {
 		rs := got(a)
 		if len(rs) != len(want[a]) {
@@ -156,9 +158,13 @@ func Inlet(t *testing.T, db DB, in recordlog.Log, run func(ctx context.Context, 
 		}
 	}
 	for _, r := range last {
-		if _, found, err := db.Spilled(ctx, r.ID); err != nil || found {
-			t.Fatal("a spilled record is left", err)
-		}
+		kerneltest.Eventually(t, "a spilled record is removed", func() bool {
+			_, found, err := db.Spilled(ctx, r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return !found
+		})
 	}
 	cancel()
 	runs.Wait()

@@ -100,6 +100,7 @@ type fixture struct {
 	web    *web
 	posted *posted
 	resp   *participation.Responder
+	rewind func(by time.Duration)
 }
 
 func setup(t *testing.T) *fixture {
@@ -134,7 +135,7 @@ func setup(t *testing.T) *fixture {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	p := &posted{}
-	return &fixture{log: db.Log(), srv: srv, h: h, store: store, web: w, posted: p, resp: &participation.Responder{Store: store, Post: p, Now: time.Now, Log: log}}
+	return &fixture{log: db.Log(), srv: srv, h: h, store: store, web: w, posted: p, resp: &participation.Responder{Store: store, Post: p, Now: time.Now, Log: log}, rewind: dbtest.Rewind(t, db)}
 }
 
 func (f *fixture) add(p *peer) { f.web.mu.Lock(); f.web.peers[p.actor] = p; f.web.mu.Unlock() }
@@ -158,10 +159,10 @@ func (f *fixture) send(t *testing.T, p *peer, activity map[string]any) int {
 	return res.StatusCode
 }
 
-// flush sends every response whose turn has come, waiting out the delay before a response.
+// flush sends every response, past the delay before it.
 func (f *fixture) flush(t *testing.T) {
 	t.Helper()
-	time.Sleep(participation.ResponseDelay + 100*time.Millisecond)
+	f.rewind(participation.ResponseDelay + time.Minute)
 	for {
 		sent, err := f.resp.SendOne(t.Context())
 		if err != nil {

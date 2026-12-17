@@ -23,8 +23,10 @@ type Env struct {
 	Log   recordlog.Log
 	// Attributes is the history of the posts' attributes, on the same database.
 	Attributes attribute.Store
-	// Rewind moves back by d every time the delivery waits for: next tries, probes and reservations.
-	Rewind func(t *testing.T, d time.Duration)
+	// Rewind moves back every time that the database holds, as if the duration had passed. Stamped tells that the log
+	// is outside of it, and that its times stay as the broker gave them.
+	Rewind  func(by time.Duration)
+	Stamped bool
 	// Width is the width of a new database.
 	Width int
 }
@@ -81,8 +83,8 @@ func leases(t *testing.T, e Env) {
 	s := e.Store
 	before := time.Now()
 	l, ok := acquire(t, s, 3, 1, time.Minute)
-	if !ok || l.Group != 3 || l.Range != 1 || l.Width != app.DefaultWidth || l.Until.Before(before.Add(50*time.Second)) ||
-		l.Until.After(time.Now().Add(70*time.Second)) {
+	if !ok || l.Group != 3 || l.Range != 1 || l.Width != app.DefaultWidth || l.Until.Before(before.Add(30*time.Second)) ||
+		l.Until.After(time.Now().Add(90*time.Second)) {
 		t.Fatalf("%+v %v", l, ok)
 	}
 	if _, ok := acquire(t, s, 3, 1, time.Minute); ok {
@@ -110,7 +112,7 @@ func leases(t *testing.T, e Env) {
 		t.Fatal(st, err)
 	}
 	// A lease that ran out is lost, and can be taken.
-	short, ok := acquire(t, s, 4, 0, -time.Second)
+	short, ok := acquire(t, s, 4, 0, -time.Minute)
 	if !ok {
 		t.Fatal("not taken")
 	}
@@ -231,7 +233,7 @@ func health(t *testing.T, e Env) {
 		t.Fatalf("before any try: %+v %v", rep, err)
 	}
 	h, err := s.Unwell(ctx, "a.example", app.Unwell{Reason: "status 503", Records: []app.Ref{stuck}})
-	if err != nil || h.Failures != 1 || h.NextTry.Before(before.Add(delivery.MinBackoff-time.Second)) {
+	if err != nil || h.Failures != 1 || h.NextTry.Before(before.Add(delivery.MinBackoff/2)) {
 		t.Fatalf("%+v %v", h, err)
 	}
 	// While its next try has not come, more failures count once.
@@ -246,7 +248,7 @@ func health(t *testing.T, e Env) {
 	if ok, err := s.Probe(ctx, "a.example", time.Minute); err != nil || ok {
 		t.Fatal("probed before the time", ok, err)
 	}
-	e.Rewind(t, 2*time.Hour)
+	e.Rewind(2 * time.Hour)
 	ov, err := s.Overview(ctx)
 	if err != nil || ov.Health["a.example"].Failures != 1 || ov.Health["a.example"].NextTry.After(time.Now()) ||
 		ov.Health["a.example"].Reason != "status 429" {
@@ -259,8 +261,9 @@ func health(t *testing.T, e Env) {
 		t.Fatal("probed twice", ok, err)
 	}
 	// A failed probe counts, and waits longer.
+	before = time.Now()
 	if h, err = s.Unwell(ctx, "a.example", app.Unwell{Reason: "timeout", Records: []app.Ref{stuck}}); err != nil || h.Failures != 2 ||
-		h.NextTry.Before(time.Now().Add(2*delivery.MinBackoff-time.Second)) {
+		h.NextTry.Before(before.Add(delivery.MinBackoff*3/2)) {
 		t.Fatalf("%+v %v", h, err)
 	}
 	if err := s.Recovered(ctx, "a.example"); err != nil {
@@ -291,13 +294,14 @@ func health(t *testing.T, e Env) {
 	l, _ := acquire(t, s, 0, 0, time.Minute)
 	// One that fails while others go through waits by itself: the participant is well.
 	alone := app.Ref{Partition: 4, Position: 2}
+	before = time.Now()
 	for range 2 {
 		if _, _, err := s.Commit(ctx, l, app.Progress{Failed: map[string][]app.Ref{"c.example": {alone}}}, time.Minute); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if ov, err := s.Overview(ctx); err != nil || ov.Health["c.example"].Failures != 0 || ov.Health["c.example"].Failing[alone].Tries != 2 ||
-		!ov.Health["c.example"].Failing[alone].OthersThrough || time.Until(ov.Health["c.example"].Failing[alone].NextTry) < delivery.Backoff(2, 0)-5*time.Second {
+		!ov.Health["c.example"].Failing[alone].OthersThrough || ov.Health["c.example"].Failing[alone].NextTry.Sub(before) < delivery.MinBackoff*3/2 {
 		t.Fatalf("%+v %v", ov.Health, err)
 	}
 	// Past the first of them.
@@ -340,9 +344,9 @@ func reservations(t *testing.T, e Env) {
 	l, _ := acquire(t, s, 0, 0, time.Minute)
 	now := time.Now()
 	p := app.Progress{Reservations: []app.Reservation{
-		{Host: "a.example", Record: app.Ref{Partition: 1, Position: 5}, Form: delivery.AsOriginal, At: now.Add(-time.Second)},
+		{Host: "a.example", Record: app.Ref{Partition: 1, Position: 5}, Form: delivery.AsOriginal, At: now.Add(-time.Minute)},
 		{Host: "a.example", Record: app.Ref{Partition: 1, Position: 6}, Form: delivery.AnnounceCreate, At: now.Add(time.Hour)},
-		{Host: "b.example", Record: app.Ref{Partition: 2, Position: 3}, Form: delivery.AsOriginal, At: now.Add(-time.Second)},
+		{Host: "b.example", Record: app.Ref{Partition: 2, Position: 3}, Form: delivery.AsOriginal, At: now.Add(-time.Minute)},
 	}}
 	if _, _, err := s.Commit(ctx, l, p, time.Minute); err != nil {
 		t.Fatal(err)
@@ -362,10 +366,10 @@ func reservations(t *testing.T, e Env) {
 	if again, err := s.Due(ctx, 10, time.Minute); err != nil || len(again) != 0 {
 		t.Fatalf("claimed twice: %+v %v", again, err)
 	}
-	if err := s.Postpone(ctx, due[0], -time.Second); err != nil {
+	if err := s.Postpone(ctx, due[0], -time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	e.Rewind(t, time.Hour+time.Minute)
+	e.Rewind(time.Hour + time.Minute)
 	due, err = s.Due(ctx, 10, time.Minute)
 	if err != nil || len(due) != 3 {
 		t.Fatalf("%+v %v", due, err)
@@ -379,7 +383,7 @@ func reservations(t *testing.T, e Env) {
 			t.Fatal(err)
 		}
 	}
-	e.Rewind(t, time.Hour)
+	e.Rewind(time.Hour)
 	if due, err := s.Due(ctx, 10, time.Minute); err != nil || len(due) != 0 {
 		t.Fatalf("%+v %v", due, err)
 	}
@@ -387,6 +391,7 @@ func reservations(t *testing.T, e Env) {
 		t.Fatalf("%+v %v", rep, err)
 	}
 	// One that a holder no longer holds is not finished by it.
+	l, _ = acquire(t, s, 0, 0, time.Minute)
 	if _, _, err := s.Commit(ctx, l, app.Progress{Reservations: p.Reservations[:1]}, time.Minute); err != nil {
 		t.Fatal(err)
 	}

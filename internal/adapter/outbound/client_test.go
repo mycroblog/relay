@@ -17,10 +17,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/mycroblog/relay/internal/adapter/outbound"
 	port "github.com/mycroblog/relay/internal/app/outbound"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
 func TestPublic(t *testing.T) {
@@ -216,13 +216,10 @@ func TestFetchesPerHost(t *testing.T) {
 	for range 6 {
 		go func() { _, err := get(t, f.client, "https://ok.example.com/slow"); done <- err }()
 	}
-	time.Sleep(300 * time.Millisecond)
-	if got := running.Load(); got != 4 {
-		t.Errorf("%d fetches at a time to one host, want 4", got)
-	}
-	// One more, with a short deadline: it waits for a slot and gives up.
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
+	kerneltest.Eventually(t, "four fetches go on at a time", func() bool { return running.Load() >= 4 })
+	// No slot is left: one more that may not wait gives up.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	u, _ := url.Parse("https://ok.example.com/slow")
 	if _, err := f.client.Do(ctx, port.Request{Purpose: port.Fetch, Method: http.MethodGet, URL: u}); !errors.Is(err, port.ErrBusy) {
 		t.Errorf("waiting: %v", err)

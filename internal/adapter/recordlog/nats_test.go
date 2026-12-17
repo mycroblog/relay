@@ -36,11 +36,11 @@ func natsLog(t *testing.T) *recordlog.NATS {
 }
 
 func TestNATS(t *testing.T) {
-	recordlogtest.Log(t, natsLog(t))
+	recordlogtest.Log(t, natsLog(t), nil)
 }
 
 func TestNATSBatched(t *testing.T) {
-	recordlogtest.Log(t, port.NewBatcher(natsLog(t), 100))
+	recordlogtest.Log(t, port.NewBatcher(natsLog(t), 100), nil)
 }
 
 func dbLog(t *testing.T, postgres bool) port.Movable {

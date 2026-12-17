@@ -4,85 +4,79 @@
 package waketest
 
 import (
+	"context"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/mycroblog/relay/internal/app/wake"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
-// arrive is how long a wake-up may take to arrive in a test; quiet, how long nothing must arrive.
-const (
-	arrive = 20 * time.Second
-	quiet  = 300 * time.Millisecond
-)
+// Bell is a bell that joins the others while it runs.
+type Bell interface {
+	wake.Bell
+	Run(ctx context.Context)
+}
 
-func received(c <-chan struct{}, d time.Duration) bool {
+func rang(c <-chan struct{}) bool {
 	select {
-	case _, ok := <-c:
-		return ok
-	case <-time.After(d):
+	case <-c:
+		return true
+	default:
 		return false
 	}
 }
 
-func drain(cs ...<-chan struct{}) {
-	for _, c := range cs {
-		for received(c, quiet) {
-		}
-	}
-}
-
-// Bells checks bells that join processes of one relay: each call of join returns the bell of one more process.
-func Bells(t *testing.T, join func(t *testing.T) wake.Bell) {
-	a, b, c := join(t), join(t), join(t) // c never waits
+// Bells checks bells that join processes of one relay: each call of open returns the bell of one more process.
+func Bells(t *testing.T, open func(t *testing.T) Bell) {
+	a, b, c := open(t), open(t), open(t) // c never waits
 	done := make(chan struct{})
-	wa, wb := a.Woken(wake.Records), b.Woken(wake.Records)
-	ta, tb := a.Told(wake.Participation, done), b.Told(wake.Participation, done)
-	either := func() bool {
-		select {
-		case <-wa:
-		case <-wb:
-		case <-time.After(arrive):
-			return false
-		}
-		return true
-	}
-	// Until both listen, what is sent may be lost.
-	for deadline := time.Now().Add(3 * arrive); ; {
-		c.Wake(wake.Records)
-		c.Tell(wake.Participation)
-		if received(ta, time.Second) && received(tb, time.Second) && either() {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the bells do not join")
+	type ears struct{ woken, told, wokenByTell, toldByWake, other <-chan struct{} }
+	listen := func(b Bell) ears {
+		return ears{
+			woken: b.Woken(wake.Records), toldByWake: b.Told(wake.Records, done),
+			told: b.Told(wake.Participation, done), wokenByTell: b.Woken(wake.Participation),
+			other: b.Woken(wake.Attributes),
 		}
 	}
-	drain(ta, tb, wa, wb)
+	// They run only once they know what to listen to. Each lets all of its own look when it begins to listen: from
+	// then on it hears everything.
+	ea, eb := listen(a), listen(b)
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	t.Cleanup(func() { cancel(); running.Wait() })
+	for _, x := range []Bell{a, b, c} {
+		running.Go(func() { x.Run(ctx) })
+	}
+	for _, e := range []ears{ea, eb} {
+		for _, ear := range []<-chan struct{}{e.woken, e.told, e.wokenByTell, e.toldByWake, e.other} {
+			kerneltest.Receive(t, "the process listens", ear)
+		}
+	}
 
 	for range 5 {
 		c.Wake(wake.Records)
-		if !either() {
-			t.Fatal("nobody woke")
-		}
-		drain(wa, wb)
-	}
-	if received(ta, 0) || received(tb, 0) {
-		t.Fatal("a wake-up was told")
+		kerneltest.Either(t, "one wakes", ea.woken, eb.woken)
 	}
 	a.Tell(wake.Participation)
-	if !received(ta, arrive) || !received(tb, arrive) {
-		t.Fatal("not everyone was told")
-	}
-	drain(ta, tb)
-	if received(wa, 0) || received(wb, 0) {
-		t.Fatal("what was told woke")
-	}
+	kerneltest.Receive(t, "the one that tells is told", ea.told)
+	kerneltest.Receive(t, "the other is told", eb.told)
 	b.Wake(wake.Responses) // nobody waits for it
-	if received(wa, quiet) || received(wb, quiet) {
-		t.Fatal("another topic woke")
+	c.Wake(wake.Records)
+	kerneltest.Either(t, "one wakes", ea.woken, eb.woken)
+
+	for _, e := range []ears{ea, eb} {
+		if rang(e.toldByWake) {
+			t.Error("a wake-up was told")
+		}
+		if rang(e.wokenByTell) {
+			t.Error("what was told woke")
+		}
+		if rang(e.other) {
+			t.Error("another topic woke")
+		}
 	}
 	close(done)
-	for range ta { // closed once done is
+	for range ea.told { // closed once done is
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
-	"time"
 
 	app "github.com/mycroblog/relay/internal/app/delivery"
 	"github.com/mycroblog/relay/internal/domain/delivery"
@@ -121,10 +120,12 @@ func unknown(t *testing.T, b *bench) {
 	if got := b.received("go.example"); len(got) != 0 {
 		t.Fatalf("did not wait: %v", got)
 	}
-	b.mu.Lock()
-	b.clock = delivery.AttributeWait + time.Second
-	b.mu.Unlock()
-	b.run(t)
+	p := kernel.PartitionOf("https://s.example/users/u0")
+	recs, err := b.env.Log.Read(t.Context(), p, 0, 10)
+	if err != nil || len(recs) != 2 {
+		t.Fatal(recs, err)
+	}
+	b.runAt(t, recs[1].Received.Add(delivery.AttributeWait))
 	inOrder(t, b.received("go.example"), []string{del})
 	inOrder(t, b.received("plain.example"), []string{goPost, del})
 	// What is filled later is not sent again.
@@ -139,12 +140,11 @@ func unknown(t *testing.T, b *bench) {
 func moves(t *testing.T, b *bench) {
 	b.join("mover.example", misskey)
 	move := func(c filter.Condition) {
-		time.Sleep(10 * time.Millisecond)
+		at := b.between(t)
 		b.set("mover.example", func(t *app.Target) {
 			t.Condition = c.Normalized()
-			t.Moves = append(t.Moves, app.Move{At: time.Now(), Conditioned: !c.Empty()})
+			t.Moves = append(t.Moves, app.Move{At: at, Conditioned: !c.Empty()})
 		})
-		time.Sleep(10 * time.Millisecond)
 	}
 	first := b.record(t, kernel.Create, 1, notes(1), []string{"rust"})
 	b.fill(t)

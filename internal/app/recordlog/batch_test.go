@@ -7,7 +7,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/domain/kernel"
@@ -40,7 +40,9 @@ func (l *slowLog) Append(_ context.Context, rs []kernel.Record) ([]kernel.Record
 	return out, nil
 }
 
-func TestBatcher(t *testing.T) {
+func TestBatcher(t *testing.T) { synctest.Test(t, batches) }
+
+func batches(t *testing.T) {
 	l := &slowLog{gate: make(chan struct{})}
 	b := recordlog.NewBatcher(l, 3)
 	var wg sync.WaitGroup
@@ -52,7 +54,7 @@ func TestBatcher(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(50 * time.Millisecond) // let the calls queue behind the first append
+	synctest.Wait() // the calls queue behind the first append
 	close(l.gate)
 	wg.Wait()
 	l.mu.Lock()
@@ -64,7 +66,7 @@ func TestBatcher(t *testing.T) {
 		}
 		total += n
 	}
-	if total != 7 || len(l.batches) >= 7 {
+	if total != 7 || len(l.batches) != 3 { // the first alone, and the six that waited in threes
 		t.Fatalf("batches %v", l.batches)
 	}
 }

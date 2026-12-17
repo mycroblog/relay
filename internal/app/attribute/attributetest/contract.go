@@ -20,11 +20,12 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel/filter"
 )
 
-// Env is a new database: the store, the log, and a way to move the claims and the entries back in time.
+// Env is a new database: the store, the log, and what moves back every time that it holds, as if the duration had
+// passed.
 type Env struct {
 	Store  attribute.Store
 	Log    recordlog.Log
-	Rewind func(t *testing.T, by time.Duration)
+	Rewind func(by time.Duration)
 }
 
 // Store checks the store.
@@ -73,7 +74,7 @@ func claims(t *testing.T, e Env) {
 		}
 	}
 	// Once the hold ended, another takes the partition and the first claim is lost.
-	e.Rewind(t, 2*time.Minute)
+	e.Rewind(2 * time.Minute)
 	again, err := s.Claim(ctx, all, kernel.Partitions, time.Minute)
 	if err != nil || len(again) != kernel.Partitions {
 		t.Fatal(len(again), err)
@@ -253,7 +254,7 @@ func filler(t *testing.T, e Env) {
 		t.Fatal(pos[p], tail)
 	}
 	// The expired entries go.
-	e.Rewind(t, 2*time.Hour)
+	e.Rewind(2 * time.Hour)
 	if err := f.Trim(ctx); err != nil {
 		t.Fatal(err)
 	}

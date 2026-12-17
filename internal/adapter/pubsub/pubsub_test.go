@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	sdk "cloud.google.com/go/pubsub/v2"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
@@ -23,9 +22,9 @@ import (
 	"github.com/mycroblog/relay/internal/adapter/wake"
 	"github.com/mycroblog/relay/internal/app/recordlog"
 	"github.com/mycroblog/relay/internal/app/recordlog/inlettest"
-	port "github.com/mycroblog/relay/internal/app/wake"
 	"github.com/mycroblog/relay/internal/app/wake/waketest"
 	"github.com/mycroblog/relay/internal/domain/kernel"
+	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
 func client(t *testing.T, o pubsub.Options) *pubsub.Client {
@@ -106,14 +105,10 @@ func TestWake(t *testing.T) {
 	if err := client(t, o).Apply(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	waketest.Bells(t, func(t *testing.T) port.Bell {
+	waketest.Bells(t, func(t *testing.T) waketest.Bell {
 		tr := client(t, o).NewTransport()
-		r := wake.NewRemote(tr, slog.New(slog.DiscardHandler))
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { defer close(done); r.Run(ctx) }()
-		t.Cleanup(func() { cancel(); <-done; tr.Close() })
-		return r
+		t.Cleanup(tr.Close)
+		return wake.NewRemote(tr, slog.New(slog.DiscardHandler))
 	})
 }
 
@@ -212,11 +207,7 @@ func TestOrderWhenAProcessGoes(t *testing.T) {
 			defer stop()
 			holds := &taker{held: make(chan struct{}, 1)}
 			go run(first, goes, holds)
-			select {
-			case <-holds.held:
-			case <-time.After(time.Minute):
-				t.Fatal("nothing came")
-			}
+			kerneltest.Receive(t, "a record comes", holds.held)
 			var got []string
 			takes := &taker{order: &got}
 			second, end := context.WithCancel(context.Background())
@@ -233,19 +224,12 @@ func TestOrderWhenAProcessGoes(t *testing.T) {
 					}
 				}
 				publish()
-				time.Sleep(200 * time.Millisecond)
 			}
-			for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(time.Second) {
+			kerneltest.Eventually(t, "every record comes", func() bool {
 				takes.mu.Lock()
-				n := len(got)
-				takes.mu.Unlock()
-				if n == len(want) {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("%d records of %d came", n, len(want))
-				}
-			}
+				defer takes.mu.Unlock()
+				return len(got) >= len(want)
+			})
 			takes.mu.Lock()
 			defer takes.mu.Unlock()
 			if !slices.Equal(got, want) {

@@ -4,10 +4,11 @@ package limits_test
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
-	"strconv"
+	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mycroblog/relay/internal/adapter/broker/brokertest"
@@ -19,7 +20,7 @@ import (
 func TestValkeyLimiter(t *testing.T) {
 	a := limits.Valkey{Client: brokertest.Valkey(t), Prefix: brokertest.Name()}
 	b := limits.Valkey{Client: brokertest.Valkey(t), Prefix: a.Prefix}
-	r := port.Rate{Burst: 2, Every: 500 * time.Millisecond}
+	r := port.Rate{Burst: 2, Every: time.Hour}
 	allow := func(v limits.Valkey, key string) bool {
 		ok, err := v.Allow(t.Context(), key, r)
 		if err != nil {
@@ -27,113 +28,122 @@ func TestValkeyLimiter(t *testing.T) {
 		}
 		return ok
 	}
-	// now is the clock by which Valkey counts: it may be set while the test waits, and then the test says nothing.
-	now := func() time.Time {
-		v, err := a.Client.Do(t.Context(), a.Client.B().Time().Build()).AsStrSlice()
-		if err != nil || len(v) != 2 {
-			t.Fatal(v, err)
-		}
-		sec, _ := strconv.ParseInt(v[0], 10, 64)
-		usec, _ := strconv.ParseInt(v[1], 10, 64)
-		return time.Unix(sec, usec*1000)
+	if !allow(a, "x") || !allow(b, "x") || allow(a, "x") || allow(b, "x") {
+		t.Fatal("two at once, over both processes")
 	}
-	for try := range 5 {
-		x, y := fmt.Sprintf("x%d", try), fmt.Sprintf("y%d", try)
-		server, local := now(), time.Now()
-		first := allow(a, x) && allow(b, x) && !allow(a, x) && !allow(b, x)
-		other := allow(a, y)
-		time.Sleep(550 * time.Millisecond)
-		again := allow(b, x) && !allow(a, x)
-		took := time.Since(local)
-		if step := now().Sub(server) - took; step.Abs() > 20*time.Millisecond || took > 900*time.Millisecond {
-			t.Logf("again: the clock was set by %s, and it took %s", step, took)
-			continue
-		}
-		if !first {
-			t.Fatal("two at once, over both processes")
-		}
-		if !other {
-			t.Fatal("another key")
-		}
-		if !again {
-			t.Fatal("one more after a while")
-		}
-		return
+	if !allow(a, "y") {
+		t.Fatal("another key")
 	}
-	t.Fatal("the clock never went evenly")
+	rewind(t, a.Client, a.Prefix, 90*time.Minute)
+	if !allow(b, "x") || allow(a, "x") {
+		t.Fatal("one more after a while")
+	}
 }
 
 // The processes of a role divide a limit; one that stops gives its part back.
 func TestDivided(t *testing.T) {
-	for name, db := range map[string]limits.Processes{"sqlite": sqlite(t), "postgres": postgres(t)} {
+	for name, open := range map[string]func(*testing.T) (limits.Processes, any){"sqlite": sqlite, "postgres": postgres} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			start := func(role string) (*limits.Divided, func()) {
-				d := &limits.Divided{Processes: db, Role: role, Logger: slog.New(slog.DiscardHandler)}
-				ctx, cancel := context.WithCancel(context.Background())
-				done := make(chan struct{})
-				go func() { defer close(done); d.Run(ctx) }()
-				stop := func() { cancel(); <-done }
-				t.Cleanup(stop)
-				return d, stop
+			ps, db := open(t)
+			process := func(role string) *limits.Divided {
+				d := &limits.Divided{Processes: ps, Role: role, Logger: slog.New(slog.DiscardHandler)}
+				d.Beat(ctx)
+				return d
 			}
-			count := func(role string) int {
-				n, err := db.SeeProcess(ctx, role, "counter", time.Minute)
+			first := process("delivery")
+			process("intake") // another role has its own
+			second := process("delivery")
+			// The second counts itself and the first: 6 slots in 2 parts.
+			ended, cancel := context.WithCancel(ctx)
+			cancel() // it takes a slot that is free, and does not wait for one
+			taken := 0
+			for {
+				if _, err := second.Acquire(ended, "a.example", 6, time.Minute); err != nil {
+					break
+				}
+				taken++
+			}
+			if taken != 3 {
+				t.Fatalf("%d slots of 6 in 2 parts", taken)
+			}
+			count := func() int {
+				n, err := ps.SeeProcess(ctx, "delivery", "counter", time.Hour)
 				if err != nil {
 					t.Fatal(err)
 				}
 				return n - 1
 			}
-			wait := func(role string, n int) {
-				for deadline := time.Now().Add(10 * time.Second); count(role) != n; time.Sleep(10 * time.Millisecond) {
-					if time.Now().After(deadline) {
-						t.Fatalf("%d processes, not %d", count(role), n)
-					}
-				}
+			if n := count(); n != 2 {
+				t.Fatalf("%d processes", n)
 			}
-			_, stopFirst := start("delivery")
-			wait("delivery", 1)
-			start("intake") // another role has its own
-			second, _ := start("delivery")
-			wait("delivery", 2)
-			time.Sleep(200 * time.Millisecond) // the second reads the count after it told
-			// The second counts itself, the first and the counter: 6 slots in 3 parts.
-			taken := 0
-			for {
-				sctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-				_, err := second.Acquire(sctx, "a.example", 6, time.Minute)
-				cancel()
-				if err != nil {
-					break
-				}
-				taken++
+			first.Leave(ctx)
+			if n := count(); n != 1 {
+				t.Fatalf("%d processes once one left", n)
 			}
-			if taken != 2 {
-				t.Fatalf("%d slots of 6 in 3 parts", taken)
-			}
-			stopFirst()
-			wait("delivery", 1)
 			// One that tells nothing for the age counts no more.
-			time.Sleep(50 * time.Millisecond)
-			if n, err := db.SeeProcess(ctx, "delivery", "late", 20*time.Millisecond); err != nil || n != 1 {
-				t.Fatal(n, err)
+			dbtest.Rewind(t, db)(2 * time.Hour)
+			if n := count(); n != 0 {
+				t.Fatalf("%d processes that tell nothing", n)
 			}
 		})
 	}
 }
 
-func sqlite(t *testing.T) limits.Processes {
+// told keeps what a process told of itself.
+type told struct {
+	mu    sync.Mutex
+	beats []time.Time
+	left  bool
+}
+
+func (p *told) SeeProcess(context.Context, string, string, time.Duration) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.beats = append(p.beats, time.Now())
+	return 1, nil
+}
+
+func (p *told) RemoveProcess(context.Context, string, string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.left = true
+	return nil
+}
+
+// A process tells that it runs well within the age, and when it stops. The time is the bubble's: nothing is waited for.
+func TestDividedRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &told{}
+		d := &limits.Divided{Processes: p, Role: "delivery", Logger: slog.New(slog.DiscardHandler)}
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		go d.Run(ctx)
+		time.Sleep(limits.Age) //nolint:forbidigo // the bubble's clock
+		cancel()
+		synctest.Wait()
+		var at []time.Duration
+		for _, b := range p.beats {
+			at = append(at, b.Sub(start))
+		}
+		if want := []time.Duration{0, 10 * time.Second, 20 * time.Second, 30 * time.Second}; !slices.Equal(at, want) || !p.left {
+			t.Fatal(at, p.left)
+		}
+	})
+}
+
+func sqlite(t *testing.T) (limits.Processes, any) {
 	d := dbtest.SQLite(t)
 	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 		t.Fatal(err)
 	}
-	return d
+	return d, d
 }
 
-func postgres(t *testing.T) limits.Processes {
+func postgres(t *testing.T) (limits.Processes, any) {
 	d := dbtest.Postgres(t)
 	if err := d.ApplySchema(t.Context(), dbtest.Logger(t), false); err != nil {
 		t.Fatal(err)
 	}
-	return d
+	return d, d
 }

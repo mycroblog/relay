@@ -15,16 +15,15 @@ import (
 	"github.com/mycroblog/relay/internal/domain/kernel/kerneltest"
 )
 
-// Store runs the contract on an empty store. It waits for short expiries, so it takes a few seconds.
-func Store(t *testing.T, s app.Store) {
-	t.Run("operators", func(t *testing.T) { operators(t, s) })
-	t.Run("sessions", func(t *testing.T) { sessions(t, s) })
-	t.Run("tokens", func(t *testing.T) { tokens(t, s) })
-	t.Run("ceremonies", func(t *testing.T) { ceremonies(t, s) })
-	t.Run("servers", func(t *testing.T) { servers(t, s) })
+// Store runs the contract on an empty store. rewind moves back every time that the store holds, as if the duration had
+// passed.
+func Store(t *testing.T, s app.Store, rewind func(time.Duration)) {
+	t.Run("operators", func(t *testing.T) { operators(t, s, rewind) })
+	t.Run("sessions", func(t *testing.T) { sessions(t, s, rewind) })
+	t.Run("tokens", func(t *testing.T) { tokens(t, s, rewind) })
+	t.Run("ceremonies", func(t *testing.T) { ceremonies(t, s, rewind) })
+	t.Run("servers", func(t *testing.T) { servers(t, s, rewind) })
 }
-
-const short = 600 * time.Millisecond
 
 func invite(t *testing.T, s app.Store, ttl time.Duration) []byte {
 	t.Helper()
@@ -35,7 +34,7 @@ func invite(t *testing.T, s app.Store, ttl time.Duration) []byte {
 	return hash
 }
 
-func operators(t *testing.T, s app.Store) {
+func operators(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	ctx := t.Context()
 	asked := kerneltest.Asked(ctx, "operator.add")
 	alice := app.Operator{ID: "op-a", Name: "Alice", Handle: []byte("handle-a")}
@@ -54,8 +53,8 @@ func operators(t *testing.T, s app.Store) {
 	if err := s.AddOperator(asked, inv, app.Operator{ID: "op-x", Name: "X", Handle: []byte("x")}, nil, nil); !errors.Is(err, app.ErrInvitation) {
 		t.Fatal("used twice:", err)
 	}
-	expired := invite(t, s, short)
-	time.Sleep(short + 100*time.Millisecond)
+	expired := invite(t, s, 10*time.Minute)
+	rewind(11 * time.Minute)
 	if _, ok, _ := s.Invitation(ctx, expired); ok {
 		t.Fatal("an expired invitation")
 	}
@@ -161,45 +160,45 @@ func operator(t *testing.T, s app.Store, id string) app.Operator {
 	return o
 }
 
-func sessions(t *testing.T, s app.Store) {
+func sessions(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	ctx := t.Context()
 	o := operator(t, s, "op-s")
 	operator(t, s, "op-s2")
 	_, long := admin.NewSecret(admin.SessionPrefix)
-	if err := s.AddSession(ctx, app.Session{Hash: long, Kind: admin.Operator, Operator: o.ID, Name: o.Name}, time.Hour, time.Hour); err != nil {
+	if err := s.AddSession(ctx, app.Session{Hash: long, Kind: admin.Operator, Operator: o.ID, Name: o.Name}, 24*time.Hour, 24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := s.Session(ctx, long, time.Hour)
-	if err != nil || !ok || got.Kind != admin.Operator || got.Operator != o.ID || got.Name != o.Name || time.Until(got.Expires) < 50*time.Minute {
+	got, ok, err := s.Session(ctx, long, 24*time.Hour)
+	if err != nil || !ok || got.Kind != admin.Operator || got.Operator != o.ID || got.Name != o.Name || time.Until(got.Expires) < 23*time.Hour {
 		t.Fatal(got, ok, err)
 	}
 	// Idle: a touch keeps it.
 	_, idle := admin.NewSecret(admin.SessionPrefix)
-	if err := s.AddSession(ctx, app.Session{Hash: idle, Kind: admin.Operator, Operator: o.ID, Name: o.Name}, time.Hour, 2*short); err != nil {
+	if err := s.AddSession(ctx, app.Session{Hash: idle, Kind: admin.Operator, Operator: o.ID, Name: o.Name}, 24*time.Hour, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(short)
-	if _, ok, _ := s.Session(ctx, idle, 2*short); !ok {
+	rewind(40 * time.Minute)
+	if _, ok, _ := s.Session(ctx, idle, time.Hour); !ok {
 		t.Fatal("ended while used")
 	}
-	time.Sleep(short)
-	if _, ok, _ := s.Session(ctx, idle, 2*short); !ok {
+	rewind(40 * time.Minute)
+	if _, ok, _ := s.Session(ctx, idle, time.Hour); !ok {
 		t.Fatal("a touch did not extend it")
 	}
-	time.Sleep(2*short + 100*time.Millisecond)
-	if _, ok, _ := s.Session(ctx, idle, 2*short); ok {
+	rewind(61 * time.Minute)
+	if _, ok, _ := s.Session(ctx, idle, time.Hour); ok {
 		t.Fatal("idle and kept")
 	}
 	// A participant's administrator's: never past its life, whatever the touches.
 	_, adm := admin.NewSecret(admin.SessionPrefix)
-	if err := s.AddSession(ctx, app.Session{Hash: adm, Kind: admin.Admin, Host: "a.example", Name: "root"}, 2*short, time.Hour); err != nil {
+	if err := s.AddSession(ctx, app.Session{Hash: adm, Kind: admin.Admin, Host: "a.example", Name: "root"}, 2*time.Hour, 24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, _ := s.Session(ctx, adm, time.Hour); !ok || got.Host != "a.example" || got.Operator != "" || got.Kind != admin.Admin {
+	if got, ok, _ := s.Session(ctx, adm, 24*time.Hour); !ok || got.Host != "a.example" || got.Operator != "" || got.Kind != admin.Admin {
 		t.Fatal(got)
 	}
-	time.Sleep(2*short + 100*time.Millisecond)
-	if _, ok, _ := s.Session(ctx, adm, time.Hour); ok {
+	rewind(3 * time.Hour)
+	if _, ok, _ := s.Session(ctx, adm, 24*time.Hour); ok {
 		t.Fatal("past its life")
 	}
 	if err := s.RemoveSession(ctx, long); err != nil {
@@ -224,12 +223,12 @@ func sessions(t *testing.T, s app.Store) {
 	}
 }
 
-func tokens(t *testing.T, s app.Store) {
+func tokens(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	ctx := t.Context()
 	o := operator(t, s, "op-t")
 	operator(t, s, "op-t2")
 	secret, hash := admin.NewSecret(admin.TokenPrefix)
-	tok := app.Token{ID: "tok-1", Hash: hash, Name: "cli", Write: true, Operator: o.ID, Expires: time.Now().Add(time.Hour).Truncate(time.Second)}
+	tok := app.Token{ID: "tok-1", Hash: hash, Name: "cli", Write: true, Operator: o.ID, Expires: time.Now().Add(24 * time.Hour).Truncate(time.Second)}
 	if err := s.AddToken(kerneltest.Asked(ctx, "token.add"), tok); err != nil {
 		t.Fatal(err)
 	}
@@ -241,10 +240,10 @@ func tokens(t *testing.T, s app.Store) {
 		t.Fatal(list, err)
 	}
 	_, short1 := admin.NewSecret(admin.TokenPrefix)
-	if err := s.AddToken(ctx, app.Token{ID: "tok-2", Hash: short1, Name: "x", Operator: o.ID, Expires: time.Now().Add(short)}); err != nil {
+	if err := s.AddToken(ctx, app.Token{ID: "tok-2", Hash: short1, Name: "x", Operator: o.ID, Expires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(short + 100*time.Millisecond)
+	rewind(2 * time.Hour)
 	if _, ok, _ := s.TokenByHash(ctx, short1); ok {
 		t.Fatal("an expired token")
 	}
@@ -281,7 +280,7 @@ func tokens(t *testing.T, s app.Store) {
 	}
 }
 
-func ceremonies(t *testing.T, s app.Store) {
+func ceremonies(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	ctx := t.Context()
 	_, h := admin.NewSecret(admin.CeremonyPrefix)
 	if err := s.PutCeremony(ctx, h, []byte("data"), time.Hour); err != nil {
@@ -294,16 +293,16 @@ func ceremonies(t *testing.T, s app.Store) {
 		t.Fatal("taken twice")
 	}
 	_, e := admin.NewSecret(admin.CeremonyPrefix)
-	if err := s.PutCeremony(ctx, e, []byte("data"), short); err != nil {
+	if err := s.PutCeremony(ctx, e, []byte("data"), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(short + 100*time.Millisecond)
+	rewind(2 * time.Hour)
 	if _, ok, _ := s.TakeCeremony(ctx, e); ok {
 		t.Fatal("an expired ceremony")
 	}
 }
 
-func servers(t *testing.T, s app.Store) {
+func servers(t *testing.T, s app.Store, rewind func(time.Duration)) {
 	ctx := t.Context()
 	c := app.Client{Host: "a.example", Redirect: "https://relay.example/cb", ClientID: "id", Secret: "not-a-secret", AuthorizeURL: "https://a.example/oauth/authorize", //nolint:gosec // a test's value
 		TokenURL: "https://a.example/oauth/token", Scope: "profile", PKCE: true}
@@ -323,13 +322,13 @@ func servers(t *testing.T, s app.Store) {
 	if err := s.PutProof(ctx, "a.example", "v1", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutProof(ctx, "a.example", "v2", short); err != nil {
+	if err := s.PutProof(ctx, "a.example", "v2", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if v, ok, err := s.Proof(ctx, "a.example"); err != nil || !ok || v != "v2" {
 		t.Fatal(v, ok, err)
 	}
-	time.Sleep(short + 100*time.Millisecond)
+	rewind(2 * time.Hour)
 	if _, ok, _ := s.Proof(ctx, "a.example"); ok {
 		t.Fatal("an expired proof")
 	}
