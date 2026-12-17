@@ -155,7 +155,7 @@ func chaos(ctx context.Context, args []string) (err error) {
 	seed := fs.Uint64("seed", uint64(time.Now().UnixNano()), "the seed of what is broken and when") //nolint:gosec // G115: any will do
 	rate := fs.Float64("rate", 20, "records a second")
 	long := fs.Bool("long", false, "also pause processes for longer than a lease holds")
-	settle := fs.Duration("settle", 15*time.Minute, "how long the relay has to deliver what is left")
+	settle := fs.Duration("settle", 30*time.Minute, "how long the relay may go without getting on with what is left")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -464,9 +464,12 @@ func (s *stack) slowest(ctx context.Context, hosts []string) (worst float64, eac
 	return worst, each, err
 }
 
-// settle waits until every record that was taken came to every receiver, or is counted as given up with a reason.
-func (s *stack) settle(ctx context.Context, hosts []string, lite bool, within time.Duration, trickle func() error) (r sink.Report, given map[string]map[string]int64, lost []string, err error) {
-	end := time.Now().Add(within)
+// settle waits until every record that was taken came to every receiver, or is counted as given up with a reason. How
+// long that takes does not matter: it ends without only when nothing got on for as long as stall, which is more than the
+// longest wait between two tries of a record that is given up after delivery.AwayAfter.
+func (s *stack) settle(ctx context.Context, hosts []string, lite bool, stall time.Duration, trickle func() error) (r sink.Report, given map[string]map[string]int64, lost []string, err error) {
+	end := time.Now().Add(stall)
+	least := map[string]int64{} // the fewest left of each receiver
 	var last time.Time
 	for {
 		if r, err = s.report(ctx, hosts); err != nil {
@@ -488,7 +491,12 @@ func (s *stack) settle(ctx context.Context, hosts []string, lite bool, within ti
 			for _, v := range given[h] {
 				n += v
 			}
-			if m := r.Receivers[h].Missing; m > n {
+			left := max(r.Receivers[h].Missing-n, 0)
+			if was, ok := least[h]; !ok || left < was {
+				least[h] = left
+				end = time.Now().Add(stall)
+			}
+			if m := r.Receivers[h].Missing; left > 0 {
 				lost = append(lost, fmt.Sprintf("%s: %d records of %d did not come, and only %d were given up", h, m, r.Sent, n))
 			}
 		}
