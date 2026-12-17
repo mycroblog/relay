@@ -160,6 +160,10 @@ func (r *Remote) Flush(ctx context.Context) {
 func (r *Remote) runListen(ctx context.Context) {
 	wait := retryMin
 	for ctx.Err() == nil {
+		select { // what has changed by now is read next: it is no reason to begin again
+		case <-r.changed:
+		default:
+		}
 		r.mu.Lock()
 		want := slices.SortedFunc(maps.Keys(r.want), func(a, b Message) int { return strings.Compare(a.String(), b.String()) })
 		r.mu.Unlock()
