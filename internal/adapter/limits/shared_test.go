@@ -4,7 +4,9 @@ package limits_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strconv"
 	"testing"
 	"time"
 
@@ -25,16 +27,40 @@ func TestValkeyLimiter(t *testing.T) {
 		}
 		return ok
 	}
-	if !allow(a, "x") || !allow(b, "x") || allow(a, "x") || allow(b, "x") {
-		t.Fatal("two at once, over both processes")
+	// now is the clock by which Valkey counts: it may be set while the test waits, and then the test says nothing.
+	now := func() time.Time {
+		v, err := a.Client.Do(t.Context(), a.Client.B().Time().Build()).AsStrSlice()
+		if err != nil || len(v) != 2 {
+			t.Fatal(v, err)
+		}
+		sec, _ := strconv.ParseInt(v[0], 10, 64)
+		usec, _ := strconv.ParseInt(v[1], 10, 64)
+		return time.Unix(sec, usec*1000)
 	}
-	if !allow(a, "y") {
-		t.Fatal("another key")
+	for try := range 5 {
+		x, y := fmt.Sprintf("x%d", try), fmt.Sprintf("y%d", try)
+		server, local := now(), time.Now()
+		first := allow(a, x) && allow(b, x) && !allow(a, x) && !allow(b, x)
+		other := allow(a, y)
+		time.Sleep(550 * time.Millisecond)
+		again := allow(b, x) && !allow(a, x)
+		took := time.Since(local)
+		if step := now().Sub(server) - took; step.Abs() > 20*time.Millisecond || took > 900*time.Millisecond {
+			t.Logf("again: the clock was set by %s, and it took %s", step, took)
+			continue
+		}
+		if !first {
+			t.Fatal("two at once, over both processes")
+		}
+		if !other {
+			t.Fatal("another key")
+		}
+		if !again {
+			t.Fatal("one more after a while")
+		}
+		return
 	}
-	time.Sleep(550 * time.Millisecond)
-	if !allow(b, "x") || allow(a, "x") {
-		t.Fatal("one more after a while")
-	}
+	t.Fatal("the clock never went evenly")
 }
 
 // The processes of a role divide a limit; one that stops gives its part back.
