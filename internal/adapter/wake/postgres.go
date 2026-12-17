@@ -12,7 +12,7 @@ import (
 const postgresChannel = "relay_wake"
 
 // Postgres carries wake-ups with LISTEN and NOTIFY (ADR-0002 §7). Every process that listens gets each, so a
-// wake-up for one wakes one in every process. A process that listens holds one connection of the pool.
+// wake-up for one wakes one in every process. A process that listens holds one connection beside the pool.
 type Postgres struct{ Pool *pgxpool.Pool }
 
 var _ Transport = Postgres{}

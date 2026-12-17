@@ -131,6 +131,9 @@ type Config struct {
 
 	Database    Database
 	DatabaseURL string // a PostgreSQL connection string, or the path of the SQLite file
+	// DatabaseMaxConnections is how many connections of PostgreSQL the process's pool has at most; zero for the
+	// default.
+	DatabaseMaxConnections int32
 
 	Key Key
 
@@ -230,6 +233,14 @@ var variables = []variable{
 	}},
 	{name: "DATABASE_URL", required: true, read: func(c *Config, v string) error {
 		c.DatabaseURL = v
+		return nil
+	}},
+	{name: "DATABASE_MAX_CONNECTIONS", read: func(c *Config, v string) error {
+		n, err := strconv.ParseInt(v, 10, 32)
+		if err != nil || n < 1 {
+			return errors.New("must be a whole number, 1 or more")
+		}
+		c.DatabaseMaxConnections = int32(n)
 		return nil
 	}},
 	{name: "KEY_SOURCE", def: string(KeyFile), read: func(c *Config, v string) error {
@@ -443,6 +454,10 @@ func (c *Config) check() []string {
 	if o := c.OIDC; o != (OIDC{}) {
 		need(o.Issuer != "", "OIDC_ISSUER", "required with the other OIDC settings")
 		need(o.ClientID != "", "OIDC_CLIENT_ID", "required with "+Prefix+"OIDC_ISSUER")
+	}
+	if c.DatabaseMaxConnections > 0 {
+		need(c.Database == Postgres, "DATABASE_MAX_CONNECTIONS", "only with "+Prefix+"DATABASE=postgres")
+		need(!strings.Contains(c.DatabaseURL, "pool_max_conns"), "DATABASE_MAX_CONNECTIONS", "not together with pool_max_conns in "+Prefix+"DATABASE_URL")
 	}
 	if c.Database == Postgres && c.DatabaseURL != "" {
 		if u, err := url.Parse(c.DatabaseURL); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {

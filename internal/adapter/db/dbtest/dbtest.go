@@ -72,7 +72,7 @@ func PostgresURL(t testing.TB) string {
 // Postgres opens a new database.
 func Postgres(t testing.TB) *postgres.DB {
 	t.Helper()
-	db, err := postgres.Open(context.Background(), PostgresURL(t))
+	db, err := postgres.Open(context.Background(), PostgresURL(t), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

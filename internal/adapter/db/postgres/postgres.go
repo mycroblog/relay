@@ -27,18 +27,22 @@ type DB struct {
 	Pool *pgxpool.Pool
 }
 
-// conns is how many connections a process has at most, unless the URL tells with pool_max_conns. The default of the
+// conns is how many connections the pool has at most, unless the operator tells. The default of the
 // driver is the number of the machine's CPUs, which is too few on a small one: a round of the delivery holds one while
 // it commits, and those who send to the relay wait for one.
 const conns = 16
 
-// Open connects to url.
-func Open(ctx context.Context, url string) (*DB, error) {
+// Open connects to url, with at most limit connections. When it is zero, the URL tells with pool_max_conns, or else
+// there are up to conns.
+func Open(ctx context.Context, url string, limit int32) (*DB, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: %w", err)
 	}
-	if !strings.Contains(url, "pool_max_conns") {
+	switch {
+	case limit > 0:
+		cfg.MaxConns = limit
+	case !strings.Contains(url, "pool_max_conns"):
 		cfg.MaxConns = conns
 	}
 	// Times are compared in the database's clock and kept in UTC (ADR-0003 §6).

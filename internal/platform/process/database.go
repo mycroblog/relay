@@ -36,7 +36,7 @@ func (p pg) Close() error { p.DB.Close(); return nil }
 // OpenDatabase opens the database that cfg names.
 func OpenDatabase(ctx context.Context, cfg *config.Config) (Database, error) {
 	if cfg.Database == config.Postgres {
-		db, err := postgres.Open(ctx, cfg.DatabaseURL)
+		db, err := postgres.Open(ctx, cfg.DatabaseURL, cfg.DatabaseMaxConnections)
 		if err != nil {
 			return nil, err
 		}

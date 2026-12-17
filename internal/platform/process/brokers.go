@@ -402,7 +402,7 @@ func CopyDatabase(ctx context.Context, cfg *config.Config, path string, log *slo
 	if err := stopped(ctx, from); err != nil {
 		return err
 	}
-	to, err := postgres.Open(ctx, cfg.DatabaseURL)
+	to, err := postgres.Open(ctx, cfg.DatabaseURL, cfg.DatabaseMaxConnections)
 	if err != nil {
 		return err
 	}

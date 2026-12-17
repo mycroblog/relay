@@ -51,3 +51,31 @@ func TestLoadRoles(t *testing.T) {
 		t.Errorf("roles: %v", c.Roles)
 	}
 }
+
+func TestLoadMaxConnections(t *testing.T) {
+	for _, c := range []struct {
+		database, url, v string
+		want             int32
+		problem          string
+	}{
+		{"postgres", "postgres://db/relay", "40", 40, ""},
+		{"postgres", "postgres://db/relay?pool_max_conns=5", "", 0, ""},
+		{"postgres", "postgres://db/relay?pool_max_conns=5", "40", 0, "not together with pool_max_conns"},
+		{"postgres", "postgres://db/relay", "0", 0, "must be a whole number"},
+		{"postgres", "postgres://db/relay", "many", 0, "must be a whole number"},
+		{"sqlite", "relay.db", "40", 0, "only with RELAY_DATABASE=postgres"},
+	} {
+		got, err := config.Load([]string{"RELAY_HOST=relay.example", "RELAY_KEY_FILE=k", "RELAY_DATABASE=" + c.database,
+			"RELAY_DATABASE_URL=" + c.url, "RELAY_DATABASE_MAX_CONNECTIONS=" + c.v})
+		switch {
+		case c.problem != "":
+			if err == nil || !strings.Contains(err.Error(), "RELAY_DATABASE_MAX_CONNECTIONS: "+c.problem) {
+				t.Errorf("%+v: %v", c, err)
+			}
+		case err != nil:
+			t.Errorf("%+v: %v", c, err)
+		case got.DatabaseMaxConnections != c.want:
+			t.Errorf("%+v: got %d", c, got.DatabaseMaxConnections)
+		}
+	}
+}

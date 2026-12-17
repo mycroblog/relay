@@ -67,6 +67,7 @@ A process reads what it needs to start from the environment. A mistake, or a `RE
 | `RELAY_HOST` | required | The name of the relay |
 | `RELAY_DATABASE` | required | `sqlite` or `postgres` |
 | `RELAY_DATABASE_URL` | required | The path of the SQLite file, or `postgres://...` |
+| `RELAY_DATABASE_MAX_CONNECTIONS` | `16` | PostgreSQL only. How many connections a process uses at once |
 | `RELAY_KEY_SOURCE` | `file` | `file`, `env`, `gcp-secret-manager` or `aws-secrets-manager` |
 | `RELAY_KEY_FILE` | | The path of the PEM file, with `file` |
 | `RELAY_KEY_PEM` | | The PEM itself, with `env` |
@@ -99,7 +100,7 @@ The settings for brokers are in [chapter 6](#6-brokers).
 The deliveries a second are the posts taken a second times the participants: 2 posts a second to 500 servers make 1,000.
 
 - **CPU**: one CPU of the relay for 1,000 deliveries a second. Have twice that, for the busy hours. When it is not enough, add CPUs or processes.
-- **PostgreSQL**: a process uses up to 16 connections. To change it, add `pool_max_conns` to `RELAY_DATABASE_URL`.
+- **Connections of PostgreSQL**: a process uses up to 16. `RELAY_DATABASE_MAX_CONNECTIONS` changes it. With `RELAY_WAKE=postgres` (the default) it uses one more, to wait for wake-ups. Keep the total of all processes within the `max_connections` of PostgreSQL.
 - **Open files**: the relay keeps connections to the participants. Allow well more than there are participants (`ulimit -n`).
 - **To one participant**: up to 8 deliveries go at once. One that takes 200 ms to answer gets at most 40 a second.
 

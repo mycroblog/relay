@@ -67,6 +67,7 @@ relay admin help
 | `RELAY_HOST` | 必須 | リレーの名前 |
 | `RELAY_DATABASE` | 必須 | `sqlite` か `postgres` |
 | `RELAY_DATABASE_URL` | 必須 | SQLite のファイルのパスか、`postgres://...` |
+| `RELAY_DATABASE_MAX_CONNECTIONS` | `16` | PostgreSQL だけ。1 プロセスが同時に使う接続の数 |
 | `RELAY_KEY_SOURCE` | `file` | `file`、`env`、`gcp-secret-manager`、`aws-secrets-manager` |
 | `RELAY_KEY_FILE` | | `file` のとき、PEM のファイルのパス |
 | `RELAY_KEY_PEM` | | `env` のとき、PEM そのもの |
@@ -99,7 +100,7 @@ relay admin help
 1 秒あたりの配送の数は「1 秒に受け付ける投稿 × 参加サーバーの数」です。たとえば、毎秒 2 件の投稿を 500 台に配ると、毎秒 1,000 件になります。
 
 - **CPU**: 毎秒 1,000 件の配送に、リレーの CPU を 1 つ。混む時間に備えて、その 2 倍を用意してください。足りなくなったら、CPU かプロセスを足します。
-- **PostgreSQL**: 1 プロセスが最大 16 本の接続を使います。変えるときは、`RELAY_DATABASE_URL` に `pool_max_conns` を付けます。
+- **PostgreSQL の接続**: 1 プロセスが最大 16 本を使います。`RELAY_DATABASE_MAX_CONNECTIONS` で変えられます。`RELAY_WAKE=postgres`（既定）なら、知らせを待つために、これとは別に 1 本使います。プロセスの数を掛けた合計が、PostgreSQL の `max_connections` に収まるようにしてください。
 - **開けるファイルの数**: 参加サーバーへの接続を保つので、参加サーバーの数より十分に多く許してください（`ulimit -n`）。
 - **1 台の相手への速さ**: 同時に送るのは 8 件までです。答えるまでに 200 ms かかる相手には、毎秒 40 件が上限です。
 
