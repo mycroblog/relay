@@ -123,7 +123,7 @@ PostgreSQL alone is enough for most relays. Each part can be given to a broker b
 | Broker | Settings |
 | --- | --- |
 | All | `RELAY_BROKER_NAME` (`relay`) starts the names of everything that the relay has there |
-| NATS with JetStream | `RELAY_NATS_URL`, `RELAY_NATS_CREDENTIALS` (a file), `RELAY_NATS_REPLICAS` (`3`). With one replica, set `sync_interval: always` on the server, or a crash loses posts |
+| NATS with JetStream | `RELAY_NATS_URL`, `RELAY_NATS_CREDENTIALS` (a file), `RELAY_NATS_REPLICAS` (`3`). With one replica, set `sync_interval: always` on the server, or a crash loses posts. With `RELAY_LOG=nats`, raise `max_payload` on the server to `2MB`: the largest post does not fit in the default of 1 MB, and the relay does not start |
 | Valkey | `RELAY_VALKEY_URL`, `redis://` or `rediss://` |
 | Pub/Sub | `RELAY_PUBSUB_PROJECT`, and `RELAY_PUBSUB_REGION` for the inlet. Credentials as of every Google client |
 | SNS and SQS | The variables of the AWS SDK, or the role of the task |

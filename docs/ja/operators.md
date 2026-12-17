@@ -123,7 +123,7 @@ relay admin help
 | ブローカー | 設定 |
 | --- | --- |
 | 共通 | `RELAY_BROKER_NAME`（既定は `relay`）で、ブローカーに作るすべての名前が始まる |
-| NATS（JetStream） | `RELAY_NATS_URL`、`RELAY_NATS_CREDENTIALS`（ファイル）、`RELAY_NATS_REPLICAS`（既定は `3`）。複製が 1 つのときは、NATS のサーバーに `sync_interval: always` を設定しないと、落ちたときに投稿を失う |
+| NATS（JetStream） | `RELAY_NATS_URL`、`RELAY_NATS_CREDENTIALS`（ファイル）、`RELAY_NATS_REPLICAS`（既定は `3`）。複製が 1 つのときは、NATS のサーバーに `sync_interval: always` を設定しないと、落ちたときに投稿を失う。`RELAY_LOG=nats` では、NATS のサーバーの `max_payload` を `2MB` に上げる。既定の 1 MB では最大の投稿が入らないので、リレーは起動しない |
 | Valkey | `RELAY_VALKEY_URL`。`redis://` か `rediss://` |
 | Pub/Sub | `RELAY_PUBSUB_PROJECT`。受け口に使うなら `RELAY_PUBSUB_REGION` も。認証は、ほかの Google のクライアントと同じ |
 | SNS と SQS | AWS SDK の環境変数か、タスクのロール |
