@@ -28,6 +28,8 @@ type server struct {
 	// join makes the server follow the relay, and joined reads what it thinks of it.
 	join   func(ctx context.Context, relay string) error
 	joined string // SQL: 1 when the relay is accepted
+	// followed reads whether the relay follows the server's own relay back; only Akkoma minds.
+	followed string
 	// leave makes it leave the relay: join joins it again.
 	leave func(ctx context.Context, relay string) error
 	// SQL with %[1]s for the URI as a literal: whether the server has the live post, its text, the display
@@ -239,6 +241,8 @@ func akkoma(token string, c *http.Client) *server {
 	s := &server{host: "akkoma.test", db: "akkoma",
 		joined: `SELECT count(*) FROM following_relationships f JOIN users u ON u.id = f.follower_id JOIN users t ON t.id = f.following_id
 			WHERE u.ap_id = 'https://akkoma.test/relay' AND t.ap_id = %[1]s AND f.state = 2`,
+		followed: `SELECT count(*) FROM following_relationships f JOIN users u ON u.id = f.follower_id JOIN users t ON t.id = f.following_id
+			WHERE u.ap_id = %[1]s AND t.ap_id = 'https://akkoma.test/relay' AND f.state = 2`,
 		has:     `SELECT count(*) FROM objects WHERE data->>'id' = %[1]s AND data->>'type' <> 'Tombstone'`,
 		text:    `SELECT data->>'content' FROM objects WHERE data->>'id' = %[1]s`,
 		name:    `SELECT name FROM users WHERE ap_id = %[1]s`,

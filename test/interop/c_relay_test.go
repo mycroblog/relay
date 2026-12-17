@@ -3,6 +3,8 @@
 package interop
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -22,17 +24,30 @@ func TestFollowBack(t *testing.T) {
 		}
 		return sentTo(t, relay, "akkoma", within, func(r *probe.Received) bool { return r.Object == p.uri }) != nil
 	}
+	// Akkoma does what it was sent after it answered: its database tells when.
+	follows := func(want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), arrives)
+		defer cancel()
+		if err := poll(ctx, func() (bool, error) {
+			n, err := sql(ctx, s.db, fmt.Sprintf(s.followed, "'"+relay.Actor()+"'"))
+			return n == want, err
+		}); err != nil {
+			t.Fatalf("Akkoma does not hold that %s of the relay follow it: %v", want, err)
+		}
+	}
+	follows("1")
 	if err := relay.UndoFollowBack(t.Context(), s.host); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * time.Second)
+	follows("0")
 	if arrived(quiet) {
 		t.Error("Akkoma sends its posts without being followed")
 	}
 	if err := relay.FollowBack(t.Context(), s.host); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * time.Second)
+	follows("1")
 	if !arrived(arrives) {
 		t.Error("Akkoma does not send its posts after being followed")
 	}
