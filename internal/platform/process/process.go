@@ -101,7 +101,10 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	var workers sync.WaitGroup
 	// The delivery stops taking leases first, finishes its batches, keeps its positions and gives its leases back,
 	// within the time the environment allows (NFR-REL-6).
+	// ctx ends with the signal, so that what the delivery needs to finish must not come from it.
 	stopDelivery := make(chan struct{})
+	endDelivery := sync.OnceFunc(func() { close(stopDelivery) })
+	delivering, cutDelivery := context.WithCancel(context.WithoutCancel(ctx))
 	var deliverers sync.WaitGroup
 	if !pushed {
 		workers.Go(func() { parts.bell.Run(work) })
@@ -123,21 +126,27 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 				m.directory.Drop()
 			}
 		})
-		deliverers.Go(func() { m.worker.Run(work, stopDelivery, m.bell) })
-		deliverers.Go(func() { m.reserver.Run(work, stopDelivery) })
+		deliverers.Go(func() { m.worker.Run(delivering, stopDelivery, m.bell) })
+		deliverers.Go(func() { m.reserver.Run(delivering, stopDelivery) })
 	}
 	if cfg.Has(config.RoleIntake) && !pushed {
 		workers.Go(func() { m.sweeper.Run(work) })
 	}
+	var stopping time.Time // when the process was told to stop
 	defer func() {
-		close(stopDelivery)
+		endDelivery()
 		done := make(chan struct{})
 		go func() { deliverers.Wait(); close(done) }()
+		left := cfg.ShutdownTimeout
+		if !stopping.IsZero() {
+			left -= time.Since(stopping)
+		}
 		select {
 		case <-done:
-		case <-time.After(cfg.ShutdownTimeout):
+		case <-time.After(left):
 			log.WarnContext(ctx, "the delivery did not finish in time: what was in flight is sent again")
 		}
+		cutDelivery()
 		stopWork()
 		deliverers.Wait()
 		workers.Wait()
@@ -159,8 +168,10 @@ func Serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return fmt.Errorf("the HTTP server stopped: %w", err)
 	case <-ctx.Done():
 	}
-	// Stop being chosen for new requests first, then let the ones in flight end.
+	// Stop being chosen for new requests first, then let the ones in flight end, and the delivery beside them.
+	stopping = time.Now()
 	p.ready.Store(false)
+	endDelivery()
 	log.InfoContext(ctx, "relay stopping", "timeout", cfg.ShutdownTimeout.String())
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 	defer cancel()

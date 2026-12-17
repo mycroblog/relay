@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,8 @@ type receiver struct {
 	srv *httptest.Server
 	mu  sync.Mutex
 	got []string // the posts announced, in order
+	// answers is how long it takes to answer, in nanoseconds.
+	answers atomic.Int64
 }
 
 func newReceiver(t *testing.T) *receiver {
@@ -67,6 +70,7 @@ func newReceiver(t *testing.T) *receiver {
 		r.mu.Lock()
 		r.got = append(r.got, strings.Trim(string(a.Object), `"`))
 		r.mu.Unlock()
+		time.Sleep(time.Duration(r.answers.Load()))
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(r.srv.Close)
@@ -258,6 +262,26 @@ func TestBrokers(t *testing.T) {
 			r.arrived(want)
 		})
 	}
+}
+
+// A process that is told to stop while a participant still answers ends what it is sending and keeps its position, so
+// that the next one does not send it again (NFR-REL-6).
+func TestStopWhileSending(t *testing.T) {
+	r := newTestRelay(t)
+	web, parts := r.process("RELAY_ROLES=intake")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go parts.bell.Run(ctx)
+	r.recv.answers.Store(int64(time.Second))
+	stop := r.serve("RELAY_ROLES=delivery")
+	defer stop()
+	want := r.take(web, 2)
+	r.arrived(want) // and is not answered yet
+	stop()
+	r.recv.answers.Store(0)
+	want = append(want, r.take(web, 2)...)
+	defer r.serve("RELAY_ROLES=delivery")()
+	r.arrived(want)
 }
 
 // A pass does within one request what the loops do.

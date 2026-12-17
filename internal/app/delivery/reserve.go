@@ -26,10 +26,30 @@ type Reserver struct {
 
 // Run sends reservations until ctx ends or stop is closed.
 func (r *Reserver) Run(ctx context.Context, stop <-chan struct{}) {
+	// What is being sent has a while to end, and what came of it is kept after that too.
+	sending, cut := context.WithCancel(ctx)
+	defer cut()
+	go func() {
+		select {
+		case <-sending.Done():
+			return
+		case <-stop:
+		}
+		select {
+		case <-sending.Done():
+		case <-time.After(StopGrace):
+			cut()
+		}
+	}()
 	t := time.NewTicker(ReserveIdle)
 	defer t.Stop()
 	for {
-		n, err := r.Once(ctx)
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		n, err := r.once(ctx, sending)
 		if err != nil && ctx.Err() == nil {
 			r.Worker.Logger.ErrorContext(ctx, "sending reservations", "error", err)
 		}
@@ -47,7 +67,10 @@ func (r *Reserver) Run(ctx context.Context, stop <-chan struct{}) {
 }
 
 // Once sends the reservations whose time has come, a batch of them, and returns how many it took.
-func (r *Reserver) Once(ctx context.Context) (int, error) {
+func (r *Reserver) Once(ctx context.Context) (int, error) { return r.once(ctx, ctx) }
+
+// once sends as long as sending goes on, and keeps what came of it in ctx.
+func (r *Reserver) once(ctx, sending context.Context) (int, error) {
 	w := r.Worker
 	w.init()
 	rs, err := w.Store.Due(ctx, ReserveBatch, SendTimeout+Margin)
@@ -63,7 +86,7 @@ func (r *Reserver) Once(ctx context.Context) (int, error) {
 	errs := make(chan error, len(rs))
 	for _, res := range rs {
 		wg.Go(func() {
-			if err := r.send(ctx, ts, res, b); err != nil {
+			if err := r.send(ctx, sending, ts, res, b); err != nil {
 				errs <- err
 			}
 		})
@@ -74,7 +97,7 @@ func (r *Reserver) Once(ctx context.Context) (int, error) {
 	return len(rs), <-errs
 }
 
-func (r *Reserver) send(ctx context.Context, ts Targets, res Reservation, b *bodies) error {
+func (r *Reserver) send(ctx, sending context.Context, ts Targets, res Reservation, b *bodies) error {
 	w := r.Worker
 	t, ok := ts[res.Host]
 	switch {
@@ -92,7 +115,7 @@ func (r *Reserver) send(ctx context.Context, ts Targets, res Reservation, b *bod
 	}
 	until := w.now().Add(SendTimeout + 2*Margin)
 	j := &job{rec: &recs[0], choice: delivery.Choice{Form: res.Form}}
-	u := w.sender.one(ctx, w.sender.aside, func() time.Time { return until }, t, j, b, nil)
+	u := w.sender.one(sending, w.sender.aside, func() time.Time { return until }, t, j, b, nil)
 	switch {
 	case u != nil:
 		u.Records = nil // it is not given up for failing, but when it is too old
